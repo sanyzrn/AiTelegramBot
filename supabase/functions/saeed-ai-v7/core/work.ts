@@ -24,6 +24,7 @@ import type { TgMessage } from "../../_shared/telegram.ts";
 import { base64, doc, file, media, parseDoc, repo, type Doc, type Media } from "./media.ts";
 import { deliver, send, sendSpoiler, tg } from "./transport.ts";
 import { ai } from "./model.ts";
+import { clearReplyWatch, watchReply } from "../../_shared/reply-watchdog.ts";
 import { stripMarkdown } from "../../_shared/format.ts";
 import {
   ALREADY_HANDLED_MESSAGE,
@@ -203,7 +204,8 @@ export async function startWork(m: TgMessage, update: number, tool: string, prom
   if (retryError) console.error("RETRY_ROW", retryError.code);
   await metric(update, id, s, "running");
   EdgeRuntime.waitUntil(
-    work(m, row.id, p, s, aiKeys, tool, prompt, med, document, original, update),
+    watchReply(db, update, id, () => work(m, row.id, p, s, aiKeys, tool, prompt, med, document, original, update))
+      .catch(() => console.error("WORK_REPLY_UNDELIVERED")),
   );
 }
 
@@ -217,6 +219,7 @@ async function recoverDuplicate(chat: number, id: number, update: number) {
   await releaseInterrupted(db, id, update);
   await save(id, { keyboard_page: "retry" });
   await send(chat, INTERRUPTED_MESSAGE, "retry", id);
+  await clearReplyWatch(db, update, id);
 }
 
 async function completeRetry(original: number, id: number) {

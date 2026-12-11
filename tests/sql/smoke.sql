@@ -107,8 +107,21 @@ BEGIN
   ASSERT NOT has_table_privilege('anon','public.nexa_admin_api_keys','SELECT'), 'metadata private';
 END $$;
 
-DO $$ BEGIN ASSERT public.saeed_ai_schema_version() = '20261024180000', 'schema version'; END $$;
+DO $$ BEGIN ASSERT public.saeed_ai_schema_version() = '20261211150000', 'schema version'; END $$;
 DO $$ BEGIN ASSERT (SELECT count(*) FROM cron.job WHERE jobname IN ('telegram-chat-expire-15m','saeed-ai-v6-private-retention','saeed-ai-quota-prune','saeed-ai-reminders-every-minute')) = 4, 'cron jobs'; END $$;
 DO $$ BEGIN INSERT INTO public.telegram_bot_preferences (telegram_user_id, keyboard_page) VALUES (43, 'guide'); END $$;
+-- Scheduled AI recovery consumes stale receipts once, not intact workers.
+INSERT INTO public.saeed_ai_pending_reply (telegram_update_id, telegram_user_id, created_at)
+VALUES (91, 42, now() - interval '12 minutes'), (92, 43, now() - interval '5 minutes'),
+       (93, 44, now() - interval '2 hours');
+DO $$ DECLARE batch jsonb; BEGIN
+  SELECT jsonb_object_agg(telegram_user_id, notify) INTO batch
+  FROM public.saeed_ai_take_stale_replies();
+  ASSERT batch = '{"42":true,"44":false}', 'only fresh stale receipts notify';
+  ASSERT NOT EXISTS (SELECT 1 FROM public.saeed_ai_take_stale_replies()), 'a notice is claimed once';
+  ASSERT EXISTS (SELECT 1 FROM public.saeed_ai_pending_reply WHERE telegram_update_id = 92), 'young worker left alone';
+  ASSERT NOT has_function_privilege('anon', 'public.saeed_ai_take_stale_replies()', 'EXECUTE');
+  ASSERT NOT has_table_privilege('authenticated', 'public.saeed_ai_pending_reply', 'SELECT');
+END $$;
 ROLLBACK;
 \echo SMOKE_OK
