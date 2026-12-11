@@ -58,17 +58,29 @@ export type ApiResult = { status: number; body: Record<string, unknown> };
 type Db = any;
 
 const bad = (error: string, status = 400): ApiResult => ({ status, body: { error } });
+type DbResult = { data: unknown; error: unknown };
+const mutationRows = (result: DbResult, code: string): Array<Record<string, unknown>> => {
+  if (result.error || !Array.isArray(result.data)) throw Error(code);
+  return result.data;
+};
+const mutationOne = (result: DbResult, code: string): Record<string, unknown> => {
+  const rows = mutationRows(result, code);
+  if (rows.length !== 1) throw Error(code);
+  return rows[0];
+};
 const text2 = (v: unknown): string | null => {
   const t = String(v ?? "").replace(/\s+/g, " ").trim();
   return t.length >= 2 && t.length <= 200 ? t : null;
 };
 
 async function summary(db: Db, id: number, now: Date): Promise<Record<string, unknown>> {
-  const { data: pref } = await db.from("saeed_ai_briefing_preferences")
+  const { data: pref, error: prefError } = await db.from("saeed_ai_briefing_preferences")
     .select("enabled,send_hour,timezone,city,city_label,weekly_enabled,voice").eq("telegram_user_id", id).maybeSingle();
+  if (prefError) throw Error("WEBAPP_READ");
   const tz = safeTimeZone(pref?.timezone);
   const since = new Date(now.getTime() - 30 * 86400000).toISOString();
-  const { data: member } = await db.from("saeed_ai_shopping_members").select("owner_user_id").eq("member_user_id", id).maybeSingle();
+  const { data: member, error: memberError } = await db.from("saeed_ai_shopping_members").select("owner_user_id").eq("member_user_id", id).maybeSingle();
+  if (memberError) throw Error("WEBAPP_READ");
   const owner = member?.owner_user_id ? Number(member.owner_user_id) : id;
   const [tasks, reminders, expenses, shopping, shopMembers, memories, watchers] = await Promise.all([
     db.from("saeed_ai_tasks").select("id,task,done").eq("telegram_user_id", id).order("id", { ascending: false }).limit(50),
@@ -79,7 +91,7 @@ async function summary(db: Db, id: number, now: Date): Promise<Record<string, un
     db.from("saeed_ai_memories").select("id,fact").eq("telegram_user_id", id).order("id").limit(30),
     db.from("saeed_ai_watchers").select("id,kind,note,recurring").eq("telegram_user_id", id).eq("active", true).order("id").limit(10),
   ]);
-  if (tasks.error || reminders.error || expenses.error || shopping.error) throw Error("WEBAPP_READ");
+  if (tasks.error || reminders.error || expenses.error || shopping.error || shopMembers.error || memories.error || watchers.error) throw Error("WEBAPP_READ");
   const days: string[] = [];
   for (let i = 29; i >= 0; i--) days.push(localDay(new Date(now.getTime() - i * 86400000), tz));
   const perDay = new Map(days.map((d) => [d, 0]));
@@ -133,17 +145,28 @@ async function summary(db: Db, id: number, now: Date): Promise<Record<string, un
 
 /** Insert-or-update the per-user life preferences row without ever enabling the briefing silently. */
 async function patchPrefs(db: Db, id: number, patch: Record<string, unknown>, now: Date): Promise<void> {
-  const { data: existing } = await db.from("saeed_ai_briefing_preferences").select("telegram_user_id").eq("telegram_user_id", id).maybeSingle();
-  const { error } = existing
-    ? await db.from("saeed_ai_briefing_preferences").update({ ...patch, updated_at: now.toISOString() }).eq("telegram_user_id", id)
-    : await db.from("saeed_ai_briefing_preferences").insert({ telegram_user_id: id, telegram_chat_id: id, enabled: false, ...patch });
-  if (error) throw Error("WEBAPP_PREF");
+  const { data: existing, error: readError } = await db.from("saeed_ai_briefing_preferences").select("telegram_user_id").eq("telegram_user_id", id).maybeSingle();
+  if (readError) throw Error("WEBAPP_PREF");
+  const result = existing
+    ? await db.from("saeed_ai_briefing_preferences").update({ ...patch, updated_at: now.toISOString() }).eq("telegram_user_id", id).select("telegram_user_id")
+    : await db.from("saeed_ai_briefing_preferences").insert({ telegram_user_id: id, telegram_chat_id: id, enabled: false, ...patch }).select("telegram_user_id");
+  mutationOne(result, "WEBAPP_PREF");
 }
 
 /** The shopping list owner of a (possibly shared) list. */
 async function shoppingOwner(db: Db, id: number): Promise<number> {
-  const { data: member } = await db.from("saeed_ai_shopping_members").select("owner_user_id").eq("member_user_id", id).maybeSingle();
+  const { data: member, error } = await db.from("saeed_ai_shopping_members").select("owner_user_id").eq("member_user_id", id).maybeSingle();
+  if (error) throw Error("WEBAPP_SHOP_READ");
   return member?.owner_user_id ? Number(member.owner_user_id) : id;
+}
+
+/** A committed mutation stays successful even if its read-back summary is unavailable. */
+async function mutationOk(db: Db, id: number, now: Date, extra: Record<string, unknown> = {}): Promise<ApiResult> {
+  try {
+    return { status: 200, body: { ok: true, ...extra, ...(await summary(db, id, now)) } };
+  } catch {
+    return { status: 200, body: { ok: true, ...extra, summary_error: true } };
+  }
 }
 
 const WATCH_KINDS = new Set(["usd_above", "usd_below", "gold_above", "gold_below", "rain"]);
@@ -176,24 +199,26 @@ export async function handleWebApp(
     const { count, error: countError } = await db.from("saeed_ai_tasks").select("id", { count: "exact", head: true }).eq("telegram_user_id", id).eq("done", false);
     if (countError) throw Error("WEBAPP_COUNT");
     if ((count ?? 0) >= 100) return bad("too many open tasks (max 100)");
-    const { error } = await db.from("saeed_ai_tasks").insert({ telegram_user_id: id, task: task.slice(0, 200) });
-    if (error) throw Error("WEBAPP_TASK_SAVE");
+    mutationOne(await db.from("saeed_ai_tasks").insert({ telegram_user_id: id, task: task.slice(0, 200) }).select("id"), "WEBAPP_TASK_SAVE");
   } else if (action === "task_toggle") {
-    const { data: t } = await db.from("saeed_ai_tasks").select("done").eq("id", key).eq("telegram_user_id", id).maybeSingle();
+    const { data: t, error: readError } = await db.from("saeed_ai_tasks").select("done").eq("id", key).eq("telegram_user_id", id).maybeSingle();
+    if (readError) throw Error("WEBAPP_TASK_SAVE");
     if (!t) return bad("not found", 404);
-    await db.from("saeed_ai_tasks").update({ done: !t.done, done_at: t.done ? null : now.toISOString() }).eq("id", key).eq("telegram_user_id", id);
+    const updated = mutationRows(await db.from("saeed_ai_tasks").update({ done: !t.done, done_at: t.done ? null : now.toISOString() }).eq("id", key).eq("telegram_user_id", id).select("id"), "WEBAPP_TASK_SAVE");
+    if (!updated.length) return bad("not found", 404);
   } else if (action === "task_edit") {
     const task = text2(payload.text);
     if (!task) return bad("task must be 2-200 chars");
-    const { data } = await db.from("saeed_ai_tasks").update({ task: task.slice(0, 200) }).eq("id", key).eq("telegram_user_id", id).select("id");
-    if (!data?.length) return bad("not found", 404);
+    const data = mutationRows(await db.from("saeed_ai_tasks").update({ task: task.slice(0, 200) }).eq("id", key).eq("telegram_user_id", id).select("id"), "WEBAPP_TASK_SAVE");
+    if (!data.length) return bad("not found", 404);
   } else if (action === "task_delete") {
-    await db.from("saeed_ai_tasks").delete().eq("id", key).eq("telegram_user_id", id);
+    const data = mutationRows(await db.from("saeed_ai_tasks").delete().eq("id", key).eq("telegram_user_id", id).select("id"), "WEBAPP_TASK_SAVE");
+    if (!data.length) return bad("not found", 404);
   } else if (action === "task_clear") {
     const doneOnly = payload.done_only === true;
     const query = db.from("saeed_ai_tasks").delete().eq("telegram_user_id", id);
     if (doneOnly) query.eq("done", true);
-    await query.select("id");
+    mutationRows(await query.select("id"), "WEBAPP_TASK_SAVE");
   }
 
   /* ---- reminders ---- */
@@ -205,12 +230,12 @@ export async function handleWebApp(
     const { count, error: countError } = await db.from("saeed_ai_reminders").select("id", { count: "exact", head: true }).eq("telegram_user_id", id).eq("sent", false).eq("canceled", false);
     if (countError) throw Error("WEBAPP_COUNT");
     if ((count ?? 0) >= 50) return bad("too many active reminders (max 50)");
-    const { error } = await db.from("saeed_ai_reminders").insert({
+    mutationOne(await db.from("saeed_ai_reminders").insert({
       telegram_user_id: id, telegram_chat_id: id, note: note.slice(0, 300), remind_at: when.toISOString(), repeat_rule: "none",
-    });
-    if (error) throw Error("WEBAPP_REMINDER_SAVE");
+    }).select("id"), "WEBAPP_REMINDER_SAVE");
   } else if (action === "reminder_cancel") {
-    await db.from("saeed_ai_reminders").update({ canceled: true, sent: true, status: "sent", lease_until: null }).eq("id", key).eq("telegram_user_id", id);
+    const data = mutationRows(await db.from("saeed_ai_reminders").update({ canceled: true, sent: true, status: "sent", lease_until: null }).eq("id", key).eq("telegram_user_id", id).select("id"), "WEBAPP_REMINDER_SAVE");
+    if (!data.length) return bad("not found", 404);
   }
 
   /* ---- expenses ---- */
@@ -221,10 +246,9 @@ export async function handleWebApp(
     if (amount === null || (typeof amount === "number" && !(Number.isInteger(amount) && amount > 0)) || amount <= 0n || amount >= 1000000000000n) {
       return bad("amount must be a whole number of toman (1..999999999999)");
     }
-    const { error } = await db.from("saeed_ai_expenses").insert({
+    mutationOne(await db.from("saeed_ai_expenses").insert({
       telegram_user_id: id, telegram_chat_id: id, description: description.slice(0, 200), amount_toman: String(amount),
-    });
-    if (error) throw Error("WEBAPP_EXPENSE_SAVE");
+    }).select("id"), "WEBAPP_EXPENSE_SAVE");
   } else if (action === "expenses_add") {
     // Quick-add batch: all or nothing, so a bad line never leaves half a list saved.
     const list = Array.isArray(payload.items) ? payload.items.slice(0, 31) : [];
@@ -238,10 +262,11 @@ export async function handleWebApp(
       }
       rows.push({ telegram_user_id: id, telegram_chat_id: id, description: description.slice(0, 200), amount_toman: String(amount) });
     }
-    const { error } = await db.from("saeed_ai_expenses").insert(rows);
-    if (error) throw Error("WEBAPP_EXPENSE_SAVE");
+    const inserted = mutationRows(await db.from("saeed_ai_expenses").insert(rows).select("id"), "WEBAPP_EXPENSE_SAVE");
+    if (inserted.length !== rows.length) throw Error("WEBAPP_EXPENSE_SAVE");
   } else if (action === "expense_delete") {
-    await db.from("saeed_ai_expenses").delete().eq("id", key).eq("telegram_user_id", id);
+    const data = mutationRows(await db.from("saeed_ai_expenses").delete().eq("id", key).eq("telegram_user_id", id).select("id"), "WEBAPP_EXPENSE_SAVE");
+    if (!data.length) return bad("not found", 404);
   }
 
   /* ---- shopping (owner-scoped for shared lists) ---- */
@@ -249,42 +274,44 @@ export async function handleWebApp(
     const items = String(payload.items ?? payload.text ?? "").split(/[،,\n]/).map((x) => x.trim()).filter((x) => x.length >= 1 && x.length <= 120).slice(0, 20);
     if (!items.length) return bad("items required");
     const owner = await shoppingOwner(db, id);
-    const { error } = await db.from("saeed_ai_shopping")
-      .upsert(items.map((item) => ({ telegram_user_id: owner, item })), { onConflict: "telegram_user_id,item", ignoreDuplicates: true });
-    if (error) throw Error("WEBAPP_SHOP_SAVE");
+    mutationRows(await db.from("saeed_ai_shopping")
+      .upsert(items.map((item) => ({ telegram_user_id: owner, item })), { onConflict: "telegram_user_id,item", ignoreDuplicates: true }).select("id"), "WEBAPP_SHOP_SAVE");
   } else if (action === "shop_toggle") {
     const owner = await shoppingOwner(db, id);
-    const { data: item } = await db.from("saeed_ai_shopping").select("done").eq("id", key).eq("telegram_user_id", owner).maybeSingle();
+    const { data: item, error: readError } = await db.from("saeed_ai_shopping").select("done").eq("id", key).eq("telegram_user_id", owner).maybeSingle();
+    if (readError) throw Error("WEBAPP_SHOP_SAVE");
     if (!item) return bad("not found", 404);
-    await db.from("saeed_ai_shopping").update({ done: !item.done, done_at: item.done ? null : now.toISOString() }).eq("id", key).eq("telegram_user_id", owner);
+    const data = mutationRows(await db.from("saeed_ai_shopping").update({ done: !item.done, done_at: item.done ? null : now.toISOString() }).eq("id", key).eq("telegram_user_id", owner).select("id"), "WEBAPP_SHOP_SAVE");
+    if (!data.length) return bad("not found", 404);
   } else if (action === "shop_delete") {
     const owner = await shoppingOwner(db, id);
-    await db.from("saeed_ai_shopping").delete().eq("id", key).eq("telegram_user_id", owner);
+    const data = mutationRows(await db.from("saeed_ai_shopping").delete().eq("id", key).eq("telegram_user_id", owner).select("id"), "WEBAPP_SHOP_SAVE");
+    if (!data.length) return bad("not found", 404);
   } else if (action === "shop_clear_done") {
     const owner = await shoppingOwner(db, id);
-    await db.from("saeed_ai_shopping").delete().eq("telegram_user_id", owner).eq("done", true).select("id");
+    mutationRows(await db.from("saeed_ai_shopping").delete().eq("telegram_user_id", owner).eq("done", true).select("id"), "WEBAPP_SHOP_SAVE");
   } else if (action === "shop_share") {
     if ((await shoppingOwner(db, id)) !== id) return bad("you already joined a shared list");
     const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
-    const { error } = await db.from("saeed_ai_shopping_invites").insert({
+    mutationOne(await db.from("saeed_ai_shopping_invites").insert({
       code, owner_user_id: id, expires_at: new Date(now.getTime() + 86400000).toISOString(),
-    });
-    if (error) throw Error("WEBAPP_INVITE");
-    return { status: 200, body: { ok: true, code, ...(await summary(db, id, now)) } };
+    }).select("code"), "WEBAPP_INVITE");
+    return mutationOk(db, id, now, { code });
   } else if (action === "shop_join") {
     const code = String(payload.code || "").replace(/[^0-9]/g, "");
     if (!/^[0-9]{6}$/.test(code)) return bad("code must be 6 digits");
-    const { data: invite } = await db.from("saeed_ai_shopping_invites").select("owner_user_id,expires_at").eq("code", code).maybeSingle();
+    const { data: invite, error: inviteError } = await db.from("saeed_ai_shopping_invites").select("owner_user_id,expires_at").eq("code", code).maybeSingle();
+    if (inviteError) throw Error("WEBAPP_JOIN");
     if (!invite || Date.parse(invite.expires_at) < now.getTime()) return bad("invalid or expired code");
     const owner = Number(invite.owner_user_id);
     if (owner === id) return bad("this code is your own list");
-    const { data: own } = await db.from("saeed_ai_shopping_members").select("member_user_id").eq("owner_user_id", id).limit(1);
+    const { data: own, error: ownError } = await db.from("saeed_ai_shopping_members").select("member_user_id").eq("owner_user_id", id).limit(1);
+    if (ownError) throw Error("WEBAPP_JOIN");
     if (own?.length) return bad("you already own a shared list; leave it first");
-    const { error } = await db.from("saeed_ai_shopping_members").upsert({ member_user_id: id, owner_user_id: owner }, { onConflict: "member_user_id" });
-    if (error) throw Error("WEBAPP_JOIN");
+    mutationOne(await db.from("saeed_ai_shopping_members").upsert({ member_user_id: id, owner_user_id: owner }, { onConflict: "member_user_id" }).select("member_user_id"), "WEBAPP_JOIN");
   } else if (action === "shop_leave") {
-    const { data: left } = await db.from("saeed_ai_shopping_members").delete().eq("member_user_id", id).select("owner_user_id");
-    if (!left?.length) await db.from("saeed_ai_shopping_members").delete().eq("owner_user_id", id).select("member_user_id");
+    const left = mutationRows(await db.from("saeed_ai_shopping_members").delete().eq("member_user_id", id).select("owner_user_id"), "WEBAPP_JOIN");
+    if (!left.length) mutationRows(await db.from("saeed_ai_shopping_members").delete().eq("owner_user_id", id).select("member_user_id"), "WEBAPP_JOIN");
   }
 
   /* ---- memories ---- */
@@ -294,12 +321,12 @@ export async function handleWebApp(
     const { count, error: countError } = await db.from("saeed_ai_memories").select("id", { count: "exact", head: true }).eq("telegram_user_id", id);
     if (countError) throw Error("WEBAPP_COUNT");
     if ((count ?? 0) >= 30) return bad("memory is full (max 30)");
-    const { error } = await db.from("saeed_ai_memories").upsert({ telegram_user_id: id, fact }, { onConflict: "telegram_user_id,fact", ignoreDuplicates: true });
-    if (error) throw Error("WEBAPP_MEMORY_SAVE");
+    mutationRows(await db.from("saeed_ai_memories").upsert({ telegram_user_id: id, fact }, { onConflict: "telegram_user_id,fact", ignoreDuplicates: true }).select("id"), "WEBAPP_MEMORY_SAVE");
   } else if (action === "memory_delete") {
-    await db.from("saeed_ai_memories").delete().eq("id", key).eq("telegram_user_id", id);
+    const data = mutationRows(await db.from("saeed_ai_memories").delete().eq("id", key).eq("telegram_user_id", id).select("id"), "WEBAPP_MEMORY_SAVE");
+    if (!data.length) return bad("not found", 404);
   } else if (action === "memory_clear") {
-    await db.from("saeed_ai_memories").delete().eq("telegram_user_id", id);
+    mutationRows(await db.from("saeed_ai_memories").delete().eq("telegram_user_id", id).select("id"), "WEBAPP_MEMORY_SAVE");
   }
 
   /* ---- watchers ---- */
@@ -322,12 +349,12 @@ export async function handleWebApp(
       const above = kind.endsWith("above");
       note = `${label} ${above ? "از" : "به زیر"} ${threshold.toLocaleString("fa-IR")} تومان ${above ? "رد شد" : "رسید"}`;
     }
-    const { error } = await db.from("saeed_ai_watchers").insert({
+    mutationOne(await db.from("saeed_ai_watchers").insert({
       telegram_user_id: id, telegram_chat_id: id, kind, threshold, note: note.slice(0, 200), recurring: kind === "rain", active: true,
-    });
-    if (error) throw Error("WEBAPP_WATCH_SAVE");
+    }).select("id"), "WEBAPP_WATCH_SAVE");
   } else if (action === "watcher_cancel") {
-    await db.from("saeed_ai_watchers").update({ active: false }).eq("id", key).eq("telegram_user_id", id);
+    const data = mutationRows(await db.from("saeed_ai_watchers").update({ active: false }).eq("id", key).eq("telegram_user_id", id).select("id"), "WEBAPP_WATCH_SAVE");
+    if (!data.length) return bad("not found", 404);
   }
 
   /* ---- briefing, city, timezone ---- */
@@ -357,5 +384,5 @@ export async function handleWebApp(
     await patchPrefs(db, id, { timezone: tz }, now);
   } else return bad("unknown action");
 
-  return { status: 200, body: { ok: true, ...(await summary(db, id, now)) } };
+  return mutationOk(db, id, now);
 }

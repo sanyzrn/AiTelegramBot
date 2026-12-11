@@ -55,7 +55,10 @@
     svg { display: block; }
 
     /* ---------- header ---------- */
-    header { padding: 18px 20px 2px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    header {
+      padding: calc(18px + env(safe-area-inset-top)) 20px 2px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding-left: max(20px, env(safe-area-inset-left)); padding-right: max(20px, env(safe-area-inset-right));
+    }
     header .who { display: flex; align-items: center; gap: 12px; min-width: 0; }
     .avatar {
       width: 44px; height: 44px; flex: none; border-radius: 15px; display: grid; place-items: center;
@@ -66,7 +69,7 @@
     header .greet { margin: 0; font-size: 19px; font-weight: 800; letter-spacing: -.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     header .date { color: var(--hint); font-size: 12px; margin-top: 0; }
     .iconbtn {
-      width: 38px; height: 38px; flex: none; border-radius: 13px; border: 1px solid var(--line);
+      width: 44px; height: 44px; flex: none; border-radius: 13px; border: 1px solid var(--line);
       background: var(--card); color: var(--hint); display: grid; place-items: center;
       transition: transform .12s ease, color .12s ease;
     }
@@ -76,7 +79,7 @@
 
     /* ---------- tabs ---------- */
     nav {
-      position: fixed; z-index: 40; inset-inline: 10px; bottom: calc(10px + env(safe-area-inset-bottom));
+      position: fixed; z-index: 40; left: max(10px, env(safe-area-inset-left)); right: max(10px, env(safe-area-inset-right)); bottom: calc(10px + env(safe-area-inset-bottom));
       display: flex; gap: 2px; padding: 6px; height: var(--tabbar-h); max-width: 560px; margin-inline: auto;
       border-radius: 22px; background: color-mix(in srgb, var(--card) 86%, transparent);
       backdrop-filter: blur(18px) saturate(1.4); -webkit-backdrop-filter: blur(18px) saturate(1.4);
@@ -91,7 +94,7 @@
     nav button[aria-selected="true"] { color: var(--accent); background: var(--accent-soft); }
     nav button[aria-selected="true"] svg { transform: translateY(-1px) scale(1.06); }
 
-    main { padding: 8px 16px 8px; }
+    main { padding: 8px 16px; padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
     section[hidden] { display: none; }
 
     /* ---------- cards & primitives ---------- */
@@ -105,17 +108,18 @@
     .row small { display: block; color: var(--hint); font-size: 11.5px; margin-top: 1px; }
     .done .grow { color: var(--hint); text-decoration: line-through; }
     .check {
-      width: 25px; height: 25px; flex: none; border-radius: 9px; border: 2px solid var(--accent);
+      position: relative; width: 25px; height: 25px; flex: none; border-radius: 9px; border: 2px solid var(--accent);
       background: transparent; display: grid; place-items: center; color: var(--accent-text);
       font-size: 14px; transition: all .15s ease;
     }
+    .check::after { content: ""; position: absolute; inset: -10px; }
     .done .check { background: var(--accent); border-color: var(--accent); }
-    .x { border: 0; background: transparent; color: var(--danger); width: 34px; height: 34px; flex: none; border-radius: 10px; display: grid; place-items: center; transition: background .15s; }
+    .x { border: 0; background: transparent; color: var(--danger); width: 44px; height: 44px; flex: none; border-radius: 12px; display: grid; place-items: center; transition: background .15s; }
     .x:active { background: var(--danger-soft); }
     .x svg, .edit svg { width: 17px; height: 17px; }
-    .edit { border: 0; background: transparent; color: var(--hint); width: 34px; height: 34px; flex: none; border-radius: 10px; display: grid; place-items: center; }
+    .edit { border: 0; background: transparent; color: var(--hint); width: 44px; height: 44px; flex: none; border-radius: 12px; display: grid; place-items: center; }
     .edit:active { background: var(--accent-soft); color: var(--accent); }
-    .btn { border: 1px solid var(--line); background: var(--card); border-radius: 13px; padding: 9px 16px; font-weight: 600; font-size: 13.5px; transition: transform .12s; }
+    .btn { min-height: 44px; border: 1px solid var(--line); background: var(--card); border-radius: 13px; padding: 9px 16px; font-weight: 600; font-size: 13.5px; transition: transform .12s; touch-action: manipulation; }
     .btn:active { transform: scale(.96); }
     .btn.primary { background: var(--accent); color: var(--accent-text); border-color: transparent; box-shadow: 0 6px 18px -4px color-mix(in srgb, var(--accent) 45%, transparent); }
     .btn:disabled, .btn[aria-busy="true"] { opacity: .55; pointer-events: none; }
@@ -181,13 +185,13 @@
 
     /* ---------- chips / segmented ---------- */
     .seg { display: flex; gap: 6px; }
-    .seg button { flex: 1; border: 1px solid var(--line); background: var(--bg2); border-radius: 11px; padding: 6px 4px; font-size: 12px; font-weight: 600; color: var(--hint); }
+    .seg button { flex: 1; min-height: 44px; border: 1px solid var(--line); background: var(--bg2); border-radius: 11px; padding: 6px 4px; font-size: 12px; font-weight: 600; color: var(--hint); touch-action: manipulation; }
     .seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
     .pill { display: inline-flex; align-items: center; gap: 4px; background: var(--bg2); border-radius: 999px; padding: 3px 10px; font-size: 11.5px; color: var(--hint); }
 
     /* ---------- toast & loading ---------- */
     #toast {
-      position: fixed; inset-inline: 16px; bottom: calc(var(--tabbar-h) + 22px + env(safe-area-inset-bottom)); z-index: 50;
+      position: fixed; left: max(16px, env(safe-area-inset-left)); right: max(16px, env(safe-area-inset-right)); bottom: calc(var(--tabbar-h) + 22px + env(safe-area-inset-bottom)); z-index: 50;
       padding: 12px 16px; border-radius: 14px; background: var(--text); color: var(--bg);
       opacity: 0; transform: translateY(8px); transition: all .25s ease; pointer-events: none; text-align: center; font-size: 13.5px;
       max-width: 420px; margin-inline: auto;
@@ -217,7 +221,7 @@
     .note { color: var(--hint); font-size: 12px; margin-top: 8px; line-height: 1.8; }
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .footer-actions { display: flex; gap: 8px; justify-content: space-between; margin-top: 10px; flex-wrap: wrap; }
-    label.switch { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 0; border-top: 1px solid var(--line); font-size: 14px; }
+    label.switch { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 56px; padding: 11px 0; border-top: 1px solid var(--line); font-size: 14px; }
     label.switch:first-of-type { border-top: 0; }
     label.switch .desc { color: var(--hint); font-size: 11.5px; display: block; }
     input[type=checkbox] { accent-color: var(--accent); width: 20px; height: 20px; flex: none; }
@@ -229,6 +233,8 @@
     .picker-modal {
       position: fixed; inset: 0; z-index: 100; background: rgba(0,0,0,.56);
       display: flex; align-items: flex-end; justify-content: center; padding: 12px;
+      padding-top: max(12px, env(safe-area-inset-top)); padding-bottom: max(12px, env(safe-area-inset-bottom));
+      padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right));
       backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px);
     }
     .picker-modal[hidden] { display: none; }
@@ -242,14 +248,14 @@
     .month-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0 10px; }
     .month-nav .month-title { font-weight: 700; text-align: center; flex: 1; }
     .nav-mini {
-      width: 36px; height: 36px; border-radius: 11px; border: 1px solid var(--line);
+      width: 44px; height: 44px; border-radius: 11px; border: 1px solid var(--line);
       background: var(--bg2); color: var(--text); display: grid; place-items: center;
     }
     .nav-mini:disabled { opacity: .3; }
     .weekdays, .calendar-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; }
     .weekdays span { color: var(--hint); text-align: center; font-size: 11px; padding: 2px 0 4px; }
     .day-btn {
-      aspect-ratio: 1; min-width: 0; border: 0; border-radius: 12px;
+      aspect-ratio: 1; min-width: 0; min-height: 40px; border: 0; border-radius: 12px; touch-action: manipulation;
       background: transparent; color: var(--text); font: inherit; font-weight: 600;
     }
     .day-btn:hover, .day-btn:active { background: var(--accent-soft); }
@@ -270,6 +276,21 @@
     .picker-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
     select.field { appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--hint) 50%), linear-gradient(135deg, var(--hint) 50%, transparent 50%); background-position: calc(18px) calc(1em + 2px), calc(23px) calc(1em + 2px); background-size: 5px 5px; background-repeat: no-repeat; padding-inline-end: 36px; }
     .inline-form { display: flex; flex-direction: column; gap: 8px; }
+    @media (max-width: 360px) {
+      header { padding-inline: 12px; padding-left: max(12px, env(safe-area-inset-left)); padding-right: max(12px, env(safe-area-inset-right)); }
+      main { padding-inline: 10px; padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
+      .card { padding: 12px; }
+      .grid2 { grid-template-columns: 1fr; }
+      .addrow { gap: 6px; }
+      .addrow .btn { padding-inline: 10px; }
+      .row { gap: 8px; }
+      .tl .when { width: 64px; }
+      .stat { padding: 9px 7px; }
+      .stat span { font-size: 10px; }
+      .picker-sheet { padding: 12px; }
+      .weekdays, .calendar-grid { gap: 2px; }
+      .code b { letter-spacing: 4px; }
+    }
   </style>
 </head>
 <body>
@@ -428,7 +449,7 @@
       <div class="card">
         <h2>🕰 منطقه زمانی</h2>
         <div class="addrow">
-          <input class="field" id="tzInput" placeholder="مثلاً: Europe/Berlin">
+          <input class="field" id="tzInput" dir="ltr" placeholder="مثلاً: Europe/Berlin">
           <button class="btn sm" id="tzSet">ذخیره</button>
         </div>
         <div class="note" id="tzNow"></div>
@@ -511,7 +532,21 @@
     tg?.setHeaderColor?.('secondary_bg_color'); tg?.setBackgroundColor?.('secondary_bg_color');
 
     const params = new URLSearchParams(location.search);
-    const API = params.get('api') || document.querySelector('meta[name="saeed-api"]').content;
+    let API = document.querySelector('meta[name="saeed-api"]').content.trim();
+    let apiConfigError = '';
+    if (params.has('api')) {
+      // Only the documented Supabase endpoint may receive Telegram's signed initData.
+      try {
+        const url = new URL(params.get('api') || '');
+        const valid = url.protocol === 'https:' && /^[a-z0-9-]+\.supabase\.co$/i.test(url.hostname) &&
+          /^\/functions\/v1\/saeed-ai-webapp\/?$/.test(url.pathname) && !url.username && !url.password && !url.search && !url.hash;
+        if (!valid) throw Error('invalid API URL');
+        API = url.origin + url.pathname.replace(/\/$/, '');
+      } catch {
+        API = '';
+        apiConfigError = 'آدرس API در لینک معتبر نیست؛ داشبورد را از دکمه رسمی ربات باز کن';
+      }
+    }
     const $ = (id) => document.getElementById(id);
     $('avatar').textContent = Array.from(telegramName)[0] || 'س';
     const el = (tag, attrs = {}, ...kids) => {
@@ -531,6 +566,8 @@
     };
     let state = null;
     let busy = false;
+    let loadSeq = 0;
+    let mutationSeq = 0;
 
     /* ---------- icons (minimal stroke set) ---------- */
     const I = (d, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
@@ -630,7 +667,8 @@
       let missing = false;
       for (const piece of pieces) {
         const words = fa2en(piece).replace(/([\d۰-۹٠-٩][\d۰-۹٠-٩.,٬،٫]*)/gu, ' $1 ').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
-        const desc = []; let i = 0;
+        const desc = []; let i = 0, parsed = 0, invalid = false;
+        const amountHint = words.some((w) => /[\d۰-۹٠-٩]/.test(w) || cw(w) in NUMW || cw(w) in SCALES || CURS.has(cw(w)));
         while (i < words.length) {
           const m = amtAt(words, i);
           if (m) {
@@ -642,12 +680,15 @@
             }
             d = d.replace(/^(?:و|با|هم|این)\s+/, '').replace(/^[«"'\-–]+|[»"'\-–.,!؛]+$/g, '').trim();
             let amount = Math.round(m.v);
-            if (m.cur === 'ریال') { if (amount % 10) { missing = true; amount = 0; } else amount /= 10; }
-            if (amount > 0 && amount < 1e12 && d.length >= 2) items.push({ desc: d, amount });
+            if (m.cur === 'ریال') { if (amount % 10) amount = 0; else amount /= 10; }
+            if (amount > 0 && amount < 1e12 && d.length >= 2) { items.push({ desc: d, amount }); parsed++; }
+            else invalid = true;
             desc.length = 0; i += used;
           } else { desc.push(words[i]); i++; }
         }
-        if (!items.length && /[\d۰-۹٠-٩]|هزار|میلیون/.test(fa2en(piece))) missing = true;
+        // Never let one valid line hide another malformed line or trailing amount.
+        if ((desc.length && (parsed || amountHint)) || (!parsed && amountHint)) invalid = true;
+        if (invalid) missing = true;
       }
       return { items, missing };
     }
@@ -685,37 +726,62 @@
       for (const [rx, fa] of ERRORS) if (rx.test(msg || '')) return fa;
       return status >= 500 ? 'سرور موقتاً جواب نداد؛ چند لحظه دیگه دوباره امتحان کن' : 'یه مشکلی پیش اومد؛ دوباره امتحان کن';
     };
+    const REQUEST_TIMEOUT_MS = 15000;
     async function call(action, extra = {}) {
-      if (!API) throw new Error('آدرس API داشبورد تنظیم نشده');
-      let r;
+      if (!API) throw new Error(apiConfigError || 'آدرس API داشبورد تنظیم نشده');
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      const timeoutMessage = 'پاسخ به‌موقع نرسید؛ برای اطمینان از وضعیت ذخیره، «به‌روزرسانی» را بزن و بعد دوباره تلاش کن';
       try {
-        r = await fetch(API, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': tg?.initData || '' },
-        body: JSON.stringify({ action, ...extra }),
-        });
-      } catch { throw new Error('اتصال برقرار نشد؛ اینترنتت رو چک کن'); }
-      const body = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(faError(r.status === 401 ? 'unauthorized' : r.status === 403 ? 'forbidden' : body.error, r.status));
-      return body;
+        let r;
+        try {
+          r = await fetch(API, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Telegram-Init-Data': tg?.initData || '' },
+            body: JSON.stringify({ action, ...extra }),
+            signal: controller.signal,
+          });
+        } catch (e) {
+          if (controller.signal.aborted) throw new Error(timeoutMessage);
+          throw new Error('اتصال برقرار نشد؛ اینترنتت رو چک کن و دوباره تلاش کن');
+        }
+        let body;
+        try { body = await r.json(); }
+        catch (e) {
+          if (controller.signal.aborted) throw new Error(timeoutMessage);
+          body = {};
+        }
+        if (!r.ok) throw new Error(faError(r.status === 401 ? 'unauthorized' : r.status === 403 ? 'forbidden' : body.error, r.status));
+        const validBody = body && typeof body === 'object' && !Array.isArray(body) &&
+          (action === 'summary' ? Array.isArray(body.tasks) && body.expenses && body.briefing : body.ok === true);
+        if (!validBody) throw new Error('پاسخ سرور نامعتبر بود؛ «به‌روزرسانی» را بزن و دوباره تلاش کن');
+        return body;
+      } finally { clearTimeout(timer); }
     }
-    function toast(text, isErr = false) {
+    function toast(text, isErr = false, duration = 0) {
       const t = $('toast');
       t.textContent = text; t.className = 'show' + (isErr ? ' err' : '');
-      clearTimeout(toast.t); toast.t = setTimeout(() => (t.className = ''), isErr ? 3600 : 2200);
+      clearTimeout(toast.t); toast.t = setTimeout(() => (t.className = ''), duration || (isErr ? 4600 : 2200));
     }
     /** Runs one API action; resolves true on success so callers clear inputs only then. */
     async function act(action, extra, okText) {
-      if (busy) return false;
+      if (busy) { toast('یک تغییر دیگر در حال ثبته؛ چند لحظه صبر کن', true); return false; }
       busy = true;
+      ++mutationSeq; // Invalidate summaries that started before this mutation.
       document.body.setAttribute('aria-busy', 'true');
       try {
         tg?.HapticFeedback?.impactOccurred('light');
         const body = await call(action, extra);
-        state = body;
-        render();
-        if (okText) { toast(okText); tg?.HapticFeedback?.notificationOccurred?.('success'); }
         if (body.code) shareCode(body.code);
+        if (body.summary_error) {
+          // The server confirmed the write; keep the current view and do not call it failed.
+          toast(`${okText || 'تغییر ذخیره شد'} خلاصه تازه نشد؛ دکمه «به‌روزرسانی» را بزن`, false, 5600);
+        } else {
+          state = body;
+          render();
+          if (okText) toast(okText);
+        }
+        tg?.HapticFeedback?.notificationOccurred?.('success');
         return true;
       } catch (e) {
         toast(e.message || String(e), true);
@@ -724,18 +790,27 @@
       } finally { busy = false; document.body.removeAttribute('aria-busy'); }
     }
     async function load() {
+      if (busy) { toast('تا تموم‌شدن ذخیره صبر کن، بعد به‌روزرسانی کن', true); return false; }
+      const seq = ++loadSeq;
+      const mutation = mutationSeq;
+      const current = () => seq === loadSeq && mutation === mutationSeq;
       $('err').hidden = true;
       // Refreshing keeps the current view; only the first load shows the skeleton.
       $('loading').hidden = !!state;
       try {
-        state = await call('summary');
+        const body = await call('summary');
+        if (!current()) return false;
+        state = body;
         show(tab);
         $('loading').hidden = true;
+        return true;
       } catch (e) {
+        if (!current()) return false;
         $('loading').hidden = true;
-        if (state) return toast(e.message || String(e), true);
+        if (state) { toast(e.message || String(e), true); return false; }
         $('errText').textContent = e.message || String(e);
         $('err').hidden = false;
+        return false;
       }
     }
 
@@ -982,12 +1057,17 @@
       }
     }
 
-    function renderMore() {
-      const b = state.briefing;
+    function syncBriefingControls() {
+      const b = state?.briefing;
+      if (!b) return;
       $('b_enabled').checked = b.enabled;
       $('b_voice').checked = b.voice;
       $('b_weekly').checked = b.weekly;
       $('b_hour').value = String(b.send_hour);
+    }
+    function renderMore() {
+      const b = state.briefing;
+      syncBriefingControls();
       $('cityNow').textContent = `شهر فعلی: ${b.city}` + (b.city_name && b.city_name !== b.city ? ` (${b.city_name})` : '');
       $('tzNow').textContent = `منطقه فعلی: ${state.timezone_label} • ${state.timezone}`;
       const mem = $('memList'); mem.replaceChildren();
@@ -1022,8 +1102,11 @@
       const text = $('quickInput').value.trim();
       if (!text) return toast('چیزی بنویس حاجی', true);
       const { items, missing } = parseQuickExpenses(text);
+      if (missing) {
+        return toast('بعضی خرج‌ها کامل نیستن؛ هر مورد رو با توضیح، مبلغ و واحد بنویس و با ویرگول جدا کن. هیچ‌کدام ثبت نشد.', true);
+      }
       if (!items.length) {
-        return toast(missing ? 'مبلغ رو با واحد بنویس؛ مثلاً «میوه ۹۰۰ هزار تومان»' : 'فرمت رو نفهمیدم؛ مثلاً: میوه ۹۰۰ هزار تومان', true);
+        return toast('فرمت رو نفهمیدم؛ مثلاً: میوه ۹۰۰ هزار تومان', true);
       }
       if (items.length > 30) return toast('حداکثر ۳۰ خرج رو یک‌جا ثبت کن', true);
       const total = items.reduce((sum, x) => sum + x.amount, 0);
@@ -1216,7 +1299,15 @@
     onEnter($('shopInput'), addShop);
     $('shopClearDone').addEventListener('click', () => act('shop_clear_done', {}, 'خریده‌شده‌ها پاک شدند'));
 
-    const bChange = (key, field) => $(field).addEventListener('change', (e) => act('briefing_update', { [key]: e.target.type === 'checkbox' ? e.target.checked : Number(e.target.value) }, 'ذخیره شد ✅'));
+    const bChange = (key, field) => $(field).addEventListener('change', async (e) => {
+      const input = e.target;
+      const value = input.type === 'checkbox' ? input.checked : Number(input.value);
+      input.disabled = true;
+      try {
+        const ok = await act('briefing_update', { [key]: value }, 'ذخیره شد ✅');
+        if (!ok) syncBriefingControls(); // A failed save must not leave a false enabled/selected value.
+      } finally { input.disabled = false; }
+    });
     bChange('enabled', 'b_enabled'); bChange('voice', 'b_voice'); bChange('weekly', 'b_weekly'); bChange('send_hour', 'b_hour');
     for (let h = 5; h <= 11; h++) $('b_hour').append(el('option', { value: String(h) }, fa(h) + ':۰۰ صبح'));
     $('citySet').addEventListener('click', () => {

@@ -1,14 +1,16 @@
 /** Nexa saeed-ai-v7 index module: authenticated processor entrypoint and routing. */
 import { APP_VERSION } from "../_shared/version.ts";
 import { selectToolIntent } from "../_shared/intent-model.ts";
+import { checkAccess } from "../_shared/access.ts";
+import { failMessage } from "../_shared/ai-errors.ts";
 import { handleLifeMessage, handleLifeCallback, recordExpenses, setPendingExpenses } from "../_shared/life.ts";
 import { EXPORT_ALL, REPLY_TRANSLATE, SPEAK } from "../_shared/life-commands.ts";
 import { ASKS_FOR_RECEIPT, mediaTool } from "../_shared/media-intent.ts";
 import { calculateExact } from "../_shared/calculator.ts";
 import { parseTimerRequest, normalizeTimerDigits } from "../_shared/timer.ts";
 import { equal, hook, send, tg } from "./core/transport.ts";
-import { WEBAPP_URL, admin, db, ready, reply } from "./core/state.ts";
-import { adminInput, allowed, exportAll, exportMd, pref, save, stats, userCfg } from "./core/admin.ts";
+import { ACCESS, WEBAPP_URL, admin, db, ready, reply } from "./core/state.ts";
+import { adminInput, exportAll, exportMd, pref, save, stats, userCfg } from "./core/admin.ts";
 import { charge, retry, speak, startWork } from "./core/work.ts";
 import { chooseVoice, handleVoiceReply, voiceAction } from "./core/voice.ts";
 import { MENU, TOOLS, keyboard, navigate, rows, show } from "./core/ui.ts";
@@ -366,8 +368,17 @@ Deno.serve(async (req) => {
     m = update.message,
     user = c?.from || m?.from,
     chat = c?.message?.chat || m?.chat;
-  if (!user?.id || !(await allowed(user.id, chat)))
+  if (!user?.id || !chat?.id) return reply({ ok: true, ignored: true });
+  const verdict = await checkAccess(db, ACCESS, user.id, chat);
+  if (verdict !== "allowed") {
+    // An unresolvable check is not a refusal: dropping the update in silence is
+    // what made a transient database error look like the bot ignoring the user.
+    if (verdict === "unknown")
+      EdgeRuntime.waitUntil(
+        send(chat.id, "⚠️ نتونستم دسترسیت رو بررسی کنم؛ چند لحظه بعد دوباره پیامت رو بفرست.").catch(() => {}),
+      );
     return reply({ ok: true, ignored: true });
+  }
   EdgeRuntime.waitUntil(
     (async () => {
       try {
@@ -375,8 +386,15 @@ Deno.serve(async (req) => {
         else if (m) await message(m, update.update_id);
       } catch (e) {
         console.error("ROUTER", String(e).slice(0, 100));
+        // Nothing was processed: say so instead of pointing at /start, which
+        // would leave the user believing their message was handled.
         try {
-          await send(chat.id, "🙈 این بخش قاطی کرد؛ /start رو بزن. 😅");
+          await send(
+            chat.id,
+            c
+              ? "⚠️ این دکمه عمل نکرد؛ دوباره بزن."
+              : failMessage(e) + "\n\nپیامت پردازش نشد؛ دوباره بفرستش.",
+          );
         } catch {}
       }
     })(),

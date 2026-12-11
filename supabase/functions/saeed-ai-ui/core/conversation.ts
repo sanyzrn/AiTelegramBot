@@ -10,6 +10,8 @@ import { failMessage } from "../../_shared/ai-errors.ts";
 import { appendUserTurn } from "../../_shared/history.ts";
 import { systemPrompt } from "../../_shared/tone.ts";
 import { loadMemories } from "../../_shared/life-memories.ts";
+import { stripMarkdown } from "../../_shared/format.ts";
+import { ALREADY_HANDLED_MESSAGE, INTERRUPTED_PLAIN_MESSAGE, classifyAttempt } from "../../_shared/recovery.ts";
 
 export async function reply(m: TgMessage, update: number, forcedTool: "web" | null = null) {
   const id = m.from.id,
@@ -64,7 +66,14 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
       })
       .select("id")
       .single();
-  if (error?.code === "23505") return;
+  if (error?.code === "23505") {
+    // A re-delivered update whose first attempt never answered. Returning
+    // silently here is what made an interrupted request look like the bot
+    // ignoring the user; a live or already answered attempt stays quiet.
+    if ((await classifyAttempt(db, id, update)) === "interrupted")
+      await send(chatId, INTERRUPTED_PLAIN_MESSAGE);
+    return;
+  }
   if (error || !row?.id) throw Error("INSERT");
   let reserved = false,
     answered = false,
@@ -84,6 +93,9 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
           chatId,
           "⏳ سهمیه امروزت پر شده؛ فردا باز هم گپ می‌زنیم. 😁",
         );
+      // A quota event without a chat row means an earlier attempt already
+      // consumed this update; saying nothing would leave the user waiting.
+      else await send(chatId, ALREADY_HANDLED_MESSAGE);
       return;
     }
     reserved = true;
@@ -129,6 +141,7 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
       // when it actually grounds the answer the source links are appended.
       const r = await generate(s, keys, appendUserTurn(history, [{ text: query }]), system, {
         search: s.provider === "gemini" && s.chatSearch,
+        retry: true,
       });
       answer = r.text;
       usage = r.usage;
@@ -164,7 +177,16 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
       { onConflict: "telegram_update_id" },
     );
     answered = true;
-    await deliver(chatId, answer, pref.pending_tool, prompt);
+    try {
+      await deliver(chatId, answer, pref.pending_tool, prompt);
+    } catch (deliveryError) {
+      // The answer is already saved: a formatting failure must never hide it.
+      try {
+        await send(chatId, stripMarkdown(answer));
+      } catch {
+        throw deliveryError;
+      }
+    }
   } catch (e) {
     const reason = e instanceof Error ? e.message : "UNKNOWN";
     console.error("TEXT", reason.slice(0, 80));

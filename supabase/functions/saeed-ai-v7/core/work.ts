@@ -24,6 +24,15 @@ import type { TgMessage } from "../../_shared/telegram.ts";
 import { base64, doc, file, media, parseDoc, repo, type Doc, type Media } from "./media.ts";
 import { deliver, send, sendSpoiler, tg } from "./transport.ts";
 import { ai } from "./model.ts";
+import { stripMarkdown } from "../../_shared/format.ts";
+import {
+  ALREADY_HANDLED_MESSAGE,
+  INTERRUPTED_MESSAGE,
+  RETRY_BUSY_MESSAGE,
+  claimRetry,
+  classifyAttempt,
+  releaseInterrupted,
+} from "../../_shared/recovery.ts";
 import { saveTasks, scheduleRealTimer, setReminder } from "./life.ts";
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void };
 
@@ -138,7 +147,7 @@ export async function startWork(m: TgMessage, update: number, tool: string, prom
     })
     .select("id")
     .single();
-  if (error?.code === "23505") return;
+  if (error?.code === "23505") return recoverDuplicate(chat, id, update);
   if (error || !row?.id) throw Error("INSERT");
   let q;
   try {
@@ -151,6 +160,9 @@ export async function startWork(m: TgMessage, update: number, tool: string, prom
     await db.from("telegram_chat_messages").delete().eq("id", row.id);
     if (!q.allowed)
       await send(chat, "⏳ سهمیه امروزت پر شده؛ فردا دوباره گپ می‌زنیم. 😁");
+    // A quota event without a chat row means an earlier attempt already
+    // consumed this update; saying nothing would leave the user waiting.
+    else await send(chat, ALREADY_HANDLED_MESSAGE);
     return;
   }
   const source = {
@@ -173,7 +185,7 @@ export async function startWork(m: TgMessage, update: number, tool: string, prom
   // Each request keeps its own retry row: deleting the user's other rows here
   // used to erase a still-retryable failure as soon as a second message arrived.
   // Expired rows are removed by the saeed-ai-v6-private-retention cron job.
-  await db.from("saeed_ai_retry").upsert(
+  const { error: retryError } = await db.from("saeed_ai_retry").upsert(
     {
       original_update_id: original,
       telegram_user_id: id,
@@ -186,10 +198,25 @@ export async function startWork(m: TgMessage, update: number, tool: string, prom
     },
     { onConflict: "original_update_id" },
   );
+  // Without a retry row a later failure has nothing to recover from; the
+  // request still runs, but the missing safety net must be visible.
+  if (retryError) console.error("RETRY_ROW", retryError.code);
   await metric(update, id, s, "running");
   EdgeRuntime.waitUntil(
     work(m, row.id, p, s, aiKeys, tool, prompt, med, document, original, update),
   );
+}
+
+/**
+ * A re-delivered update whose first attempt never answered. Returning silently
+ * here is what made interrupted requests look like the bot ignoring the user.
+ */
+async function recoverDuplicate(chat: number, id: number, update: number) {
+  const state = await classifyAttempt(db, id, update);
+  if (state !== "interrupted") return;
+  await releaseInterrupted(db, id, update);
+  await save(id, { keyboard_page: "retry" });
+  await send(chat, INTERRUPTED_MESSAGE, "retry", id);
 }
 
 async function completeRetry(original: number, id: number) {
@@ -429,6 +456,7 @@ async function work(
         aiKeys,
         appendUserTurn(history, parts), system, {
           search: tool === "chat" && !med && !document && s.chatSearch && s.provider === "gemini",
+          retry: true,
         });
     if (tool === "execute" && med?.type === "audio" &&
         /(?:تایمر|یادآور|ریمایندر).{0,70}(?:تنظیم شد|ثبت شد|فعال شد|ساخته شد)/iu.test(result.text || ""))
@@ -463,7 +491,16 @@ async function work(
       const sp = result.text.split(/پاسخ:/);
       await sendSpoiler(chat, sp[0].trim(), sp.slice(1).join("").trim());
     } else {
-      await deliver(chat, result.text, tool, prompt);
+      try {
+        await deliver(chat, result.text, tool, prompt);
+      } catch (deliveryError) {
+        // The answer is already saved: a formatting failure must never hide it.
+        try {
+          await send(chat, stripMarkdown(result.text));
+        } catch {
+          throw deliveryError;
+        }
+      }
       // No redundant "done" message or menu after an actionable voice response.
     }
   } catch (e) {
@@ -483,11 +520,13 @@ async function work(
       .eq("id", row)
       .eq("telegram_user_id", id);
     await metric(update, id, s, "failed", {}, reason);
-    await db
+    const { error: retryError } = await db
       .from("saeed_ai_retry")
       .update({ status: "failed" })
       .eq("original_update_id", original)
       .eq("telegram_user_id", id);
+    // Without this row the retry keyboard below would find nothing to retry.
+    if (retryError) console.error("RETRY_FAILED_ROW", retryError.code);
     // One message: the precise reason plus the retry keyboard.
     await save(id, { keyboard_page: "retry" });
     await send(chat, failMessage(reason, s) + "\n\n🔄 اگه خواستی از دکمه پایین «تلاش مجدد» رو بزن.", "retry", id);
@@ -510,9 +549,12 @@ export async function retry(id: number, chat: number, update: number) {
     await send(chat, "⌛ درخواست قابل تلاشی پیدا نشد؛ دوباره پیامت رو بفرست.");
     return;
   }
-  // The retried row is consumed so a second /retry cannot replay it again.
-  await db.from("saeed_ai_retry").update({ status: "retrying" })
-    .eq("original_update_id", item.original_update_id).eq("telegram_user_id", id);
+  // The retried row is consumed atomically: a second tap or a re-delivered
+  // callback can never run the same request twice.
+  if (!(await claimRetry(db, id, chat, Number(item.original_update_id)))) {
+    await send(chat, RETRY_BUSY_MESSAGE);
+    return;
+  }
   const m = {
     ...item.source_message,
     from: { id },

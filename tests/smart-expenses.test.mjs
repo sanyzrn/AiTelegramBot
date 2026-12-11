@@ -232,10 +232,12 @@ test('dashboard mutations stay scoped to the verified user', async () => {
     saeed_ai_tasks: [{ id: 9, telegram_user_id: 2, task: 'کار دیگری', done: false }],
   });
   const init = await initFor(1);
-  assert.equal((await handleWebApp(db, env, TOKEN, init, { action: 'expense_delete', id: 5 })).status, 200);
+  // A row that is not the caller's is reported as missing instead of pretending
+  // the delete succeeded; the foreign row itself is never touched.
+  assert.equal((await handleWebApp(db, env, TOKEN, init, { action: 'expense_delete', id: 5 })).status, 404);
   assert.equal(db.rows('saeed_ai_expenses').length, 1, 'a foreign row is never deleted');
   await handleWebApp(db, env, TOKEN, init, { action: 'task_add', text: 'کار خودم' });
-  assert.equal((await handleWebApp(db, env, TOKEN, init, { action: 'task_delete', id: 9 })).status, 200);
+  assert.equal((await handleWebApp(db, env, TOKEN, init, { action: 'task_delete', id: 9 })).status, 404);
   assert.equal(db.rows('saeed_ai_tasks').some((x) => x.task === 'کار دیگری'), true, 'foreign task untouched');
   assert.equal((await handleWebApp(db, env, TOKEN, init, { action: 'unknown_action' })).status, 400);
 });

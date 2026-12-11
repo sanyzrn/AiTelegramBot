@@ -7,7 +7,7 @@ import { esc, stripRepeatedIntro } from "./core/output.ts";
 import { MENUS, readHistory, userConfig } from "./core/config.ts";
 import { reply } from "./core/conversation.ts";
 import { groundedSearch, searchMessage } from "./core/search.ts";
-import { allowed, equal, forward, hook, send, tg, withinRate } from "./core/transport.ts";
+import { access, equal, forward, hook, send, tg, withinRate } from "./core/transport.ts";
 import type { TgUpdate } from "../_shared/telegram.ts";
 import { validatePersonalApiKey } from "../_shared/user-ai.ts";
 import { isProvider } from "../_shared/bot-config.ts";
@@ -355,7 +355,16 @@ Deno.serve(async (req) => {
     chat = c?.message?.chat || m?.chat;
   if (!user?.id || !chat?.id) return out({ ok: true, ignored: true });
 
-  if (!(await allowed(user.id, chat))) {
+  const verdict = await access(user.id, chat);
+  if (verdict !== "allowed") {
+    // An unresolvable check must not be shown the onboarding menu: the user is
+    // already admitted and would only be told they are not.
+    if (verdict === "unknown") {
+      EdgeRuntime.waitUntil(
+        send(user.id, "⚠️ نتونستم دسترسیت رو بررسی کنم؛ چند لحظه بعد دوباره پیامت رو بفرست.").catch(() => {}),
+      );
+      return out({ ok: true, unverified: true });
+    }
     EdgeRuntime.waitUntil(handleUnauthorized(update, user, chat));
     return out({ ok: true, onboarding: true });
   }
@@ -413,7 +422,16 @@ Deno.serve(async (req) => {
         return reply(m, update.update_id);
       } catch (e) {
         console.error("ROUTER", String(e).slice(0, 80));
-        await send(user.id, "🙈 مشکلی پیش اومد؛ /start رو دوباره بزن. 😅");
+        // Telegram already has its 200, so nothing will be resent: the user has
+        // to learn that this update was not processed at all.
+        try {
+          await send(
+            user.id,
+            c
+              ? "⚠️ این دکمه عمل نکرد؛ دوباره بزن."
+              : "⚠️ پیامت پردازش نشد؛ لطفاً دوباره بفرستش.",
+          );
+        } catch {}
       }
     })(),
   );

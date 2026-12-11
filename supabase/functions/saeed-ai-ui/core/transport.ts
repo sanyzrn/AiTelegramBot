@@ -1,6 +1,6 @@
 /** Nexa saeed-ai-ui transport module: webhook secret, Telegram output and processor forwarding. */
 import { ACCESS, BASE, TOKEN, db, tg } from "./state.ts";
-import { isAllowed } from "../../_shared/access.ts";
+import { checkAccess, type AccessVerdict } from "../../_shared/access.ts";
 import { safeEqual, sendPlain, webhookSecret, type TgUpdate } from "../../_shared/telegram.ts";
 
 let HOOK = "";
@@ -17,21 +17,37 @@ export function send(chat: number, text: string) {
   return sendPlain(tg, chat, text);
 }
 
+/**
+ * Hand the update to the processor. A cold start or a transient 5xx used to
+ * lose the message for good: Telegram already had its 200 and was never going
+ * to resend. One repeat is safe because the processor deduplicates by update
+ * id and reports an interrupted attempt instead of dropping it.
+ */
 export async function forward(update: TgUpdate) {
-  const r = await fetch(BASE + "/functions/v1/saeed-ai-v7", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Telegram-Bot-Api-Secret-Token": await hook(),
-    },
-    body: JSON.stringify(update),
-    signal: AbortSignal.timeout(25000),
-  });
-  if (!r.ok) throw Error("FORWARD_" + r.status);
+  let last = "FORWARD";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await fetch(BASE + "/functions/v1/saeed-ai-v7", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Telegram-Bot-Api-Secret-Token": await hook(),
+        },
+        body: JSON.stringify(update),
+        signal: AbortSignal.timeout(25000),
+      });
+      if (r.ok) return;
+      last = "FORWARD_" + r.status;
+      if (r.status < 500) break;
+    } catch {
+      last = "FORWARD_TIMEOUT";
+    }
+  }
+  throw Error(last);
 }
 
-export function allowed(id: number, chat: { id?: unknown; type?: string } | undefined) {
-  return isAllowed(db, ACCESS, id, chat);
+export function access(id: number, chat: { id?: unknown; type?: string } | undefined): Promise<AccessVerdict> {
+  return checkAccess(db, ACCESS, id, chat);
 }
 
 /** True when the user has an enabled personal API key. Read errors count as "no key" (limits stay on). */

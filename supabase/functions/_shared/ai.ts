@@ -67,8 +67,31 @@ async function classifyBadRequest(r: Response, kinds: Set<string>): Promise<Erro
  * `search` enables Google Search grounding (Gemini only). When the model
  * actually grounded its answer the verified source links are appended, so
  * live answers are never presented without their provenance.
+ *
+ * `retry` repeats a request the provider never accepted (429 and 5xx) exactly
+ * once. Those responses are not billed and carry no partial answer, so the
+ * repeat cannot duplicate work; every other failure is final.
  */
 export async function generate(
+  cfg: ProviderCfg,
+  keys: AiKeys,
+  contents: Content[],
+  system: string,
+  opts: { search?: boolean; maxTokens?: number; timeoutMs?: number; fetcher?: Fetcher; retry?: boolean } = {},
+): Promise<AiResult> {
+  if (!opts.retry) return request(cfg, keys, contents, system, opts);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await request(cfg, keys, contents, system, opts);
+    } catch (e) {
+      const code = e instanceof Error ? e.message : "";
+      if (attempt >= 1 || !/^AI_(?:429|5\d\d)$/.test(code)) throw e;
+      await new Promise((r) => setTimeout(r, 800));
+    }
+  }
+}
+
+async function request(
   cfg: ProviderCfg,
   keys: AiKeys,
   contents: Content[],

@@ -29,6 +29,8 @@ export type DispatchDeps = {
 };
 
 const TEHRAN: CityRef = { lat: 35.6892, lon: 51.389, label: "تهران" };
+const DELIVERY_LEASE_MS = 5 * 60 * 1000;
+const DELIVERY_RETRY_BACKOFF_MS = 5 * 60 * 1000;
 
 /** Per-tick caches: the market feed and each city's forecast are fetched once, not per user. */
 function tickCache(deps: DispatchDeps) {
@@ -36,6 +38,7 @@ function tickCache(deps: DispatchDeps) {
   let market: Promise<Market | null> | null = null;
   const weather = new Map<string, Promise<Weather | null>>();
   const zones = new Map<number, Promise<string>>();
+  const access = new Map<number, Promise<boolean>>();
   return {
     market: () => (market ??= fetchIranMarket(fetcher, (deps.now?.() || new Date()).getTime())),
     weather: (city: CityRef) => {
@@ -48,6 +51,13 @@ function tickCache(deps: DispatchDeps) {
         zones.set(uid, Promise.resolve(deps.db.from("saeed_ai_briefing_preferences").select("timezone").eq("telegram_user_id", uid).maybeSingle())
           .then((r: { data?: { timezone?: string } }) => safeTimeZone(r?.data?.timezone)).catch(() => safeTimeZone(null)));
       return zones.get(uid)!;
+    },
+    access: (uid: number) => {
+      if (!access.has(uid))
+        access.set(uid, Promise.resolve(deps.db.from("telegram_bot_user_access").select("enabled").eq("telegram_user_id", uid).maybeSingle())
+          .then((r: { data?: { enabled?: boolean } | null; error?: unknown }) => !r?.error && r.data?.enabled !== false)
+          .catch(() => false));
+      return access.get(uid)!;
     },
   };
 }
@@ -66,7 +76,16 @@ export async function dispatchReminders(deps: DispatchDeps, cache: Cache = tickC
     if (readError || !r) { failed++; continue; }
     if (r.canceled) {
       // Canceled between claim and read: release it instead of leaving it "processing" forever.
-      await db.from("saeed_ai_reminders").update({ status: "sent", sent: true, lease_until: null }).eq("id", r.id);
+      await db.from("saeed_ai_reminders").update({ status: "sent", sent: true, lease_until: null, delivery_started_at: null }).eq("id", r.id);
+      continue;
+    }
+    if (!await cache.access(Number(r.telegram_user_id))) {
+      // The claim RPC normally filters this user. Preserve the reminder if access
+      // was revoked between the claim and this read, without burning an attempt.
+      await db.from("saeed_ai_reminders").update({
+        status: "pending", lease_until: null, delivery_started_at: null,
+        attempt_count: Math.max(0, Number(entry.attempt_count) - 1),
+      }).eq("id", r.id).eq("status", "processing");
       continue;
     }
     // Compute the next occurrence BEFORE sending: a failure after a successful
@@ -86,16 +105,20 @@ export async function dispatchReminders(deps: DispatchDeps, cache: Cache = tickC
       failed++;
       const reason = e instanceof Error ? e.message.slice(0, 100) : "UNKNOWN";
       await db.from("saeed_ai_reminders").update({
-        status: Number(entry.attempt_count) >= 5 ? "failed" : "pending", lease_until: null, last_error: reason,
+        status: Number(entry.attempt_count) >= 5 ? "failed" : "pending", lease_until: null,
+        delivery_started_at: null, last_error: reason,
       }).eq("id", entry.id).eq("status", "processing").eq("canceled", false);
       console.error("REMINDER_DELIVERY", entry.id, reason);
       continue;
     }
     // Delivered: never revert to pending. Retry the acknowledgement a few times.
+    // The claim RPC keeps delivery_started_at set until this patch commits. If
+    // every acknowledgement fails, the row is quarantined rather than reclaimed
+    // after its lease and delivered a second time.
     const patch = next ? {
       remind_at: next, sent: false, status: "pending", attempt_count: 0,
-      sent_at: now.toISOString(), lease_until: null, last_error: null,
-    } : { sent: true, status: "sent", sent_at: now.toISOString(), lease_until: null, last_error: null };
+      sent_at: now.toISOString(), lease_until: null, delivery_started_at: null, last_error: null,
+    } : { sent: true, status: "sent", sent_at: now.toISOString(), lease_until: null, delivery_started_at: null, last_error: null };
     let acked = false;
     for (let attempt = 0; attempt < 3 && !acked; attempt++) {
       const { data: updated, error: saveError } = await db.from("saeed_ai_reminders")
@@ -196,11 +219,18 @@ export async function dispatchBriefings(deps: DispatchDeps, cache: Cache = tickC
     const uid = Number(item.telegram_user_id), chat = Number(item.telegram_chat_id);
     const voiceCfg = await morningVoiceConfig(deps, uid);
     const now = deps.now?.() || new Date();
+    let delivered = false;
     try {
       const { data: p, error: prefError } = await db.from("saeed_ai_briefing_preferences")
         .select("enabled,timezone,city,city_lat,city_lon,city_label,voice").eq("telegram_user_id", uid).maybeSingle();
       if (prefError) throw Error("BRIEF_PREF");
-      if (!p?.enabled) continue;
+      if (!p?.enabled || !await cache.access(uid)) {
+        // Do not leave a claimed row quarantined merely because its owner opted
+        // out or was disabled. Nothing was generated or delivered.
+        await db.from("saeed_ai_briefing_preferences")
+          .update({ lease_until: null, delivery_started_at: null }).eq("telegram_user_id", uid);
+        continue;
+      }
       const tz = safeTimeZone(p.timezone);
       const [tasks, rems, expenses] = await Promise.all([
         db.from("saeed_ai_tasks").select("task").eq("telegram_user_id", uid).eq("done", false).order("id").limit(6),
@@ -245,9 +275,17 @@ export async function dispatchBriefings(deps: DispatchDeps, cache: Cache = tickC
         "اگه دوست نداشتی، فقط بگو «صبح‌نامه خاموش» 🌙",
       ].filter(Boolean).join("\n\n");
       await deps.send(chat, body);
-      const { error: saveError } = await db.from("saeed_ai_briefing_preferences")
-        .update({ last_sent_day: day, lease_until: null }).eq("telegram_user_id", uid).eq("enabled", true);
-      if (saveError) throw Error("BRIEF_ACK");
+      delivered = true;
+      let acked = false;
+      for (let attempt = 0; attempt < 3 && !acked; attempt++) {
+        const { data: updated, error: saveError } = await db.from("saeed_ai_briefing_preferences")
+          .update({ last_sent_day: day, lease_until: null, delivery_started_at: null })
+          .eq("telegram_user_id", uid).eq("enabled", true).select("telegram_user_id");
+        acked = !saveError && !!updated?.length;
+      }
+      // delivery_started_at remains set if the database cannot acknowledge a
+      // known Telegram success, so an expired lease cannot resend the briefing.
+      if (!acked) console.error("BRIEF_ACK", uid);
       sent++;
       // Extras never fail the (already delivered) briefing.
       const riddle = dayRiddle(day);
@@ -267,11 +305,48 @@ export async function dispatchBriefings(deps: DispatchDeps, cache: Cache = tickC
       }
     } catch (e) {
       failed++;
-      await db.from("saeed_ai_briefing_preferences").update({ lease_until: null }).eq("telegram_user_id", uid);
+      if (!delivered) {
+        // A known pre-delivery failure may retry, but not on every minute of the
+        // send window. An ambiguous post-delivery failure stays quarantined.
+        await db.from("saeed_ai_briefing_preferences").update({
+          lease_until: new Date(now.getTime() + DELIVERY_RETRY_BACKOFF_MS).toISOString(), delivery_started_at: null,
+        }).eq("telegram_user_id", uid);
+      }
       console.error("BRIEF_DELIVERY", uid, e instanceof Error ? e.message.slice(0, 80) : "UNKNOWN");
     }
   }
   return { claimed: (data || []).length, sent, failed };
+}
+
+type WatcherState = { id: number; lease_until?: string | null; delivery_started_at?: string | null };
+
+/** Lease without consuming the alert. An in-flight marker is never reclaimed automatically. */
+async function claimWatcher(db: DispatchDeps["db"], w: WatcherState, now: Date): Promise<string | null> {
+  if (w.delivery_started_at || (w.lease_until && Date.parse(w.lease_until) > now.getTime())) return null;
+  const startedAt = now.toISOString();
+  let claim = db.from("saeed_ai_watchers").update({
+    lease_until: new Date(now.getTime() + DELIVERY_LEASE_MS).toISOString(), delivery_started_at: startedAt,
+  }).eq("id", w.id).eq("active", true).is("delivery_started_at", null);
+  claim = w.lease_until ? claim.eq("lease_until", w.lease_until) : claim.is("lease_until", null);
+  const { data, error } = await claim.select("id");
+  if (error) console.error("WATCH_CLAIM", w.id, String(error.code || "UNKNOWN"));
+  return !error && data?.length ? startedAt : null;
+}
+
+async function finishWatcher(db: DispatchDeps["db"], id: number, startedAt: string, patch: Record<string, unknown>) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { data, error } = await db.from("saeed_ai_watchers").update({
+      ...patch, lease_until: null, delivery_started_at: null,
+    }).eq("id", id).eq("delivery_started_at", startedAt).select("id");
+    if (!error && data?.length) return true;
+  }
+  return false;
+}
+
+async function releaseWatcher(db: DispatchDeps["db"], id: number, startedAt: string, now: Date) {
+  await db.from("saeed_ai_watchers").update({
+    lease_until: new Date(now.getTime() + DELIVERY_RETRY_BACKOFF_MS).toISOString(), delivery_started_at: null,
+  }).eq("id", id).eq("delivery_started_at", startedAt);
 }
 
 /** Market alerts every 10 minutes and rain alerts at 07:00 local time. At most once per alert. */
@@ -280,29 +355,32 @@ export async function dispatchWatchers(deps: DispatchDeps, cache: Cache = tickCa
   const now = deps.now?.() || new Date();
   let fired = 0;
   if (now.getUTCMinutes() % 10 === 0) {
-    const { data: market, error } = await db.from("saeed_ai_watchers").select("id,telegram_chat_id,kind,threshold,note")
+    const { data: market, error } = await db.from("saeed_ai_watchers").select("id,telegram_user_id,telegram_chat_id,kind,threshold,note,lease_until,delivery_started_at")
       .eq("active", true).in("kind", ["usd_above", "usd_below", "gold_above", "gold_below"]).limit(200);
     if (error) throw Error("WATCH_READ");
     if ((market || []).length) {
       const quote = (await cache.market())?.values;
       for (const w of market || []) {
         if (!quote || !marketTriggered(w.kind, Number(w.threshold), quote)) continue;
-        // Claim first (at most once): a concurrent tick cannot fire it again.
-        const { data: claimed } = await db.from("saeed_ai_watchers").update({ active: false, fired_at: now.toISOString() })
-          .eq("id", w.id).eq("active", true).select("id");
-        if (!claimed?.length) continue;
+        if (!await cache.access(Number(w.telegram_user_id))) continue;
+        const startedAt = await claimWatcher(db, w, now);
+        if (!startedAt) continue;
         const value = w.kind.startsWith("usd") ? quote.usd : quote.gold;
         try {
           await deps.send(Number(w.telegram_chat_id), `🔔 هشدار: ${w.note}!\nنرخ فعلی: ${Number(value).toLocaleString("fa-IR")} تومان (منبع: Navasan-API، غیررسمی)`);
-          fired++;
         } catch (e) {
+          await releaseWatcher(db, w.id, startedAt, now);
           console.error("WATCH_SEND", w.id, e instanceof Error ? e.message.slice(0, 60) : "UNKNOWN");
+          continue;
         }
+        const acked = await finishWatcher(db, w.id, startedAt, { active: false, fired_at: now.toISOString() });
+        if (!acked) console.error("WATCH_ACK", w.id);
+        fired++;
       }
     }
   }
   const { data: rain, error: rainError } = await db.from("saeed_ai_watchers")
-    .select("id,telegram_user_id,telegram_chat_id,note,recurring,target_day,last_fired_day")
+    .select("id,telegram_user_id,telegram_chat_id,note,recurring,target_day,last_fired_day,lease_until,delivery_started_at")
     .eq("active", true).eq("kind", "rain").limit(200);
   if (rainError) throw Error("WATCH_READ");
   for (const w of rain || []) {
@@ -315,29 +393,36 @@ export async function dispatchWatchers(deps: DispatchDeps, cache: Cache = tickCa
       continue;
     }
     if (local.hour !== 7 || (w.target_day && today !== w.target_day) || w.last_fired_day === today) continue;
-    const claim = db.from("saeed_ai_watchers").update({ last_fired_day: today, ...(w.target_day ? { active: false } : {}) }).eq("id", w.id);
-    const { data: claimed } = await (w.last_fired_day ? claim.eq("last_fired_day", w.last_fired_day) : claim.is("last_fired_day", null)).select("id");
-    if (!claimed?.length) continue;
+    if (!await cache.access(uid)) continue;
     const { data: p } = await db.from("saeed_ai_briefing_preferences").select("city_lat,city_lon,city_label").eq("telegram_user_id", uid).maybeSingle();
     const city: CityRef = p?.city_lat != null && p?.city_lon != null ? { lat: Number(p.city_lat), lon: Number(p.city_lon), label: String(p.city_label || "شهر تو") } : TEHRAN;
+    // Generate and validate the forecast before leasing or consuming any state.
     const weather = await cache.weather(city);
     if (!weather?.values || !rainLikely(weather.values.rain)) continue;
+    const startedAt = await claimWatcher(db, w, now);
+    if (!startedAt) continue;
     try {
       await deps.send(Number(w.telegram_chat_id), `☔ ${w.note}\nاحتمال بارش امروز در ${city.label}: ${Math.round(weather.values.rain).toLocaleString("fa-IR")}٪ (منبع: Open-Meteo)`);
-      fired++;
     } catch (e) {
+      await releaseWatcher(db, w.id, startedAt, now);
       console.error("WATCH_SEND", w.id, e instanceof Error ? e.message.slice(0, 60) : "UNKNOWN");
+      continue;
     }
+    const acked = await finishWatcher(db, w.id, startedAt, {
+      last_fired_day: today, ...(w.target_day ? { active: false } : {}),
+    });
+    if (!acked) console.error("WATCH_ACK", w.id);
+    fired++;
   }
   return { fired };
 }
 
 /** «خلاصه هفته» on Friday 20:00 local time for users who opted in. */
-export async function dispatchWeekly(deps: DispatchDeps) {
+export async function dispatchWeekly(deps: DispatchDeps, cache: Cache = tickCache(deps)) {
   const { db } = deps;
   const now = deps.now?.() || new Date();
   const { data, error } = await db.from("saeed_ai_briefing_preferences")
-    .select("telegram_user_id,telegram_chat_id,timezone,last_weekly_day").eq("weekly_enabled", true).limit(500);
+    .select("telegram_user_id,telegram_chat_id,timezone,last_weekly_day,weekly_lease_until,weekly_delivery_started_at").eq("weekly_enabled", true).limit(500);
   if (error) throw Error("WEEKLY_READ");
   let sent = 0;
   for (const p of data || []) {
@@ -346,14 +431,37 @@ export async function dispatchWeekly(deps: DispatchDeps) {
     const local = localParts(now, tz);
     const today = localDay(now, tz);
     if (local.weekday !== 5 || local.hour !== 20 || p.last_weekly_day === today) continue;
-    const claim = db.from("saeed_ai_briefing_preferences").update({ last_weekly_day: today }).eq("telegram_user_id", p.telegram_user_id);
-    const { data: claimed } = await (p.last_weekly_day ? claim.eq("last_weekly_day", p.last_weekly_day) : claim.is("last_weekly_day", null)).select("telegram_user_id");
-    if (!claimed?.length) continue;
+    if (p.weekly_delivery_started_at || (p.weekly_lease_until && Date.parse(p.weekly_lease_until) > now.getTime())) continue;
+    if (!await cache.access(Number(p.telegram_user_id))) continue;
+    let startedAt: string | null = null;
     try {
+      // Build first: a source/read failure must not consume this week's card.
       const card = await buildWeekly({ db, tg: async () => undefined, send: async () => undefined }, Number(p.telegram_user_id), now);
+      startedAt = now.toISOString();
+      let claim = db.from("saeed_ai_briefing_preferences").update({
+        weekly_lease_until: new Date(now.getTime() + DELIVERY_LEASE_MS).toISOString(),
+        weekly_delivery_started_at: startedAt,
+      }).eq("telegram_user_id", p.telegram_user_id).eq("weekly_enabled", true).is("weekly_delivery_started_at", null);
+      claim = p.last_weekly_day ? claim.eq("last_weekly_day", p.last_weekly_day) : claim.is("last_weekly_day", null);
+      claim = p.weekly_lease_until ? claim.eq("weekly_lease_until", p.weekly_lease_until) : claim.is("weekly_lease_until", null);
+      const { data: claimed, error: claimError } = await claim.select("telegram_user_id");
+      if (claimError || !claimed?.length) { startedAt = null; continue; }
       await deps.send(Number(p.telegram_chat_id), card + "\n\nخاموش‌کردن: «خلاصه هفته خاموش»");
+      let acked = false;
+      for (let attempt = 0; attempt < 3 && !acked; attempt++) {
+        const { data: updated, error: saveError } = await db.from("saeed_ai_briefing_preferences").update({
+          last_weekly_day: today, weekly_lease_until: null, weekly_delivery_started_at: null,
+        }).eq("telegram_user_id", p.telegram_user_id).eq("weekly_delivery_started_at", startedAt).select("telegram_user_id");
+        acked = !saveError && !!updated?.length;
+      }
+      if (!acked) console.error("WEEKLY_ACK", p.telegram_user_id);
       sent++;
     } catch (e) {
+      if (startedAt) {
+        await db.from("saeed_ai_briefing_preferences").update({
+          weekly_lease_until: new Date(now.getTime() + DELIVERY_RETRY_BACKOFF_MS).toISOString(), weekly_delivery_started_at: null,
+        }).eq("telegram_user_id", p.telegram_user_id).eq("weekly_delivery_started_at", startedAt);
+      }
       console.error("WEEKLY_SEND", p.telegram_user_id, e instanceof Error ? e.message.slice(0, 60) : "UNKNOWN");
     }
   }
@@ -368,7 +476,7 @@ export async function runTick(deps: DispatchDeps) {
     ["reminders", () => dispatchReminders(deps, cache)],
     ["briefings", () => dispatchBriefings(deps, cache)],
     ["watchers", () => dispatchWatchers(deps, cache)],
-    ["weekly", () => dispatchWeekly(deps)],
+    ["weekly", () => dispatchWeekly(deps, cache)],
   ];
   let ok = true;
   for (const [name, run] of sections) {

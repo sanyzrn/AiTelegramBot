@@ -16,6 +16,8 @@ const modelNote = (ctx: AiErrorContext) => (ctx.model ? ` (${ctx.model})` : "");
 
 export function failMessage(err: unknown, ctx: AiErrorContext = {}): string {
   const s = String(err instanceof Error ? err.message : err);
+  if (/USER_API_READ/.test(s))
+    return "🔐 کلید شخصی‌ات رو نتونستم بخونم؛ برای اینکه درخواستت با کلید و مدل خودت اجرا بشه متوقفش کردم. چند لحظه بعد دوباره امتحان کن. 💛";
   if (/AI_KEY_GEMINI/.test(s))
     return "🔑 کلید Gemini تنظیم نشده؛ الان سرویس فعال همین باشه. مدیر باید کلیدش رو ثبت کنه یا از پنل مدیریت، Provider رو عوض کنه. 💛";
   if (/AI_KEY_OPENROUTER/.test(s))

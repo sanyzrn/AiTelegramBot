@@ -57,7 +57,7 @@ test('source guards keep personal keys in Vault and explicit bans authoritative'
   const fs = await import('node:fs');
   const access = fs.readFileSync(new URL('../supabase/functions/_shared/access.ts', import.meta.url), 'utf8');
   const migration = fs.readFileSync(new URL('../supabase/migrations/20261004171500_nexa_byok.sql', import.meta.url), 'utf8');
-  assert.match(access, /if \(data\) return data\.enabled === true/);
+  assert.match(access, /if \(data\) return data\.enabled === true \? "allowed" : "denied"/);
   assert.match(access, /telegram_bot_user_api/);
   assert.match(migration, /vault\.create_secret/);
   assert.match(migration, /vault\.update_secret/);

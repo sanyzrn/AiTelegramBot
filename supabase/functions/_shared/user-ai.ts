@@ -22,43 +22,44 @@ export async function userAiContext(
   serverKeys: AiKeys,
 ): Promise<UserAiContext> {
   const fallback = async (): Promise<UserAiContext> => ({ ...(await resolveBotAi(db, base, serverKeys)), personal: false });
+  // An unreadable personal credential must never be silently replaced by the
+  // bot's own provider, model and key: that overrides the user's explicit
+  // choice and bills the admin for it. A read failure fails closed instead.
+  let data: unknown;
   try {
-    const { data, error } = await db.rpc("nexa_user_api_get", { p_user_id: userId });
-    if (error) {
-      console.error("USER_API_READ", error.code || "RPC");
-      return fallback();
-    }
-    const row = (Array.isArray(data) ? data[0] : data) as
-      { provider?: unknown; api_key?: unknown; base_url?: unknown; model?: unknown } | null;
-    const provider = isProvider(row?.provider) ? row!.provider as Provider : null;
-    const key = typeof row?.api_key === "string" ? row.api_key.trim() : "";
-    if (!provider || !key) return fallback();
+    const response = await db.rpc("nexa_user_api_get", { p_user_id: userId });
+    if (response.error) throw Error("USER_API_READ");
+    data = response.data;
+  } catch (e) {
+    console.error("USER_API_READ", e instanceof Error ? e.message.slice(0, 40) : "RPC");
+    throw Error("USER_API_READ");
+  }
+  const row = (Array.isArray(data) ? data[0] : data) as
+    { provider?: unknown; api_key?: unknown; base_url?: unknown; model?: unknown } | null;
+  const provider = isProvider(row?.provider) ? row!.provider as Provider : null;
+  const key = typeof row?.api_key === "string" ? row.api_key.trim() : "";
+  // No usable personal credential at all: the bot's selected credential applies.
+  if (!provider || !key) return fallback();
 
-    if (provider === "custom") {
-      // A personal custom endpoint carries its own URL and model; the bot-wide
-      // custom settings are never mixed in (they may point to another account).
-      const baseUrl = normalizeBaseUrl(String(row?.base_url || ""));
-      const model = String(row?.model || "").trim();
-      if (!baseUrl || !model) return fallback();
-      return {
-        config: { ...base, provider, custom: model, customBaseUrl: baseUrl },
-        keys: { gemini: "", openrouter: "", custom: key },
-        personal: true,
-      };
-    }
+  if (provider === "custom") {
+    // A personal custom endpoint carries its own URL and model; the bot-wide
+    // custom settings are never mixed in (they may point to another account).
+    const baseUrl = normalizeBaseUrl(String(row?.base_url || ""));
+    const model = String(row?.model || "").trim();
+    if (!baseUrl || !model) return fallback();
     return {
-      config: { ...base, provider },
-      keys: provider === "gemini"
-        ? { gemini: key, openrouter: "", custom: "" }
-        : { gemini: "", openrouter: key, custom: "" },
+      config: { ...base, provider, custom: model, customBaseUrl: baseUrl },
+      keys: { gemini: "", openrouter: "", custom: key },
       personal: true,
     };
-  } catch (e) {
-    // Errors fetching personal keys may fall back to the bot's selected credential,
-    // but a broken global credential must fail closed instead of leaking legacy keys.
-    if (e instanceof Error && e.message.startsWith("BOT_API_POOL_")) throw e;
-    return fallback();
   }
+  return {
+    config: { ...base, provider },
+    keys: provider === "gemini"
+      ? { gemini: key, openrouter: "", custom: "" }
+      : { gemini: "", openrouter: key, custom: "" },
+    personal: true,
+  };
 }
 
 export async function validatePersonalApiKey(

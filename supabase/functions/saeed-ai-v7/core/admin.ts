@@ -1,18 +1,12 @@
 /** Nexa saeed-ai-v7 admin module. Source moved without behavioral rewrites. */
 import { chatCompletionsUrl, isValidCustomModel, normalizeBaseUrl } from "../../_shared/openai-compat.ts";
-import { ACCESS, ADMIN, CK, GK, RK, TOKEN, admin, db } from "./state.ts";
-import { isAllowed } from "../../_shared/access.ts";
+import { ADMIN, CK, GK, RK, TOKEN, admin, db } from "./state.ts";
 import { clearBotConfigCache, readBotConfig } from "../../_shared/bot-config.ts";
 import { clearCapabilityCache } from "../../_shared/capabilities.ts";
 import { userAiContext } from "../../_shared/user-ai.ts";
 import { send } from "./transport.ts";
 
 export type Pref = { telegram_user_id: number; tone: string; answer_length: string; language: string; pending_tool: string; keyboard_page: string };
-type Chat = { id?: unknown; type?: string } | undefined;
-
-export function allowed(id: number, chat: Chat) {
-  return isAllowed(db, ACCESS, id, chat);
-}
 
 export async function pref(id: number): Promise<Pref> {
   const { data, error } = await db
