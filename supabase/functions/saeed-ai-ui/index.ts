@@ -1,4 +1,5 @@
 /** Nexa saeed-ai-ui index module: Telegram webhook gateway. */
+import { clearReplyWatch } from "../_shared/reply-watchdog.ts";
 import { APP_VERSION } from "../_shared/version.ts";
 import { selectToolIntent } from "../_shared/intent-model.ts";
 import { forwardsPendingTool, mustForward } from "../_shared/gateway-route.ts";
@@ -389,20 +390,20 @@ Deno.serve(async (req) => {
   EdgeRuntime.waitUntil(
     (async () => {
       try {
-        if (c) return forward(update);
+        if (c) return await forward(update);
         if (!m) return;
         if (!admin(user.id) && !(await withinRate(user.id, RATE_LIMIT))) {
           await send(user.id, "🐢 یکم آروم‌تر حاجی! چند ثانیه صبر کن و دوباره بفرست. 😅");
           return;
         }
         const text = (m.text || "").trim();
-        if (mustForward(m)) return forward(update);
+        if (mustForward(m)) return await forward(update);
         const { data: state } = await db
           .from("telegram_bot_admin_flow")
           .select("pending_action")
           .eq("telegram_user_id", user.id)
           .maybeSingle();
-        if (admin(user.id) && state?.pending_action) return forward(update);
+        if (admin(user.id) && state?.pending_action) return await forward(update);
         const { data: p } = await db
           .from("telegram_bot_preferences")
           .select("pending_tool")
@@ -410,16 +411,16 @@ Deno.serve(async (req) => {
           .maybeSingle();
         // Every processor-side pending_tool must be forwarded, otherwise the
         // tools keyboard promises an action the gateway silently downgrades to chat.
-        if (forwardsPendingTool(p?.pending_tool)) return forward(update);
+        if (forwardsPendingTool(p?.pending_tool)) return await forward(update);
         // The menu is a shortcut, not a prerequisite for using a tool.
         const userAi = await userConfig(user.id);
         const inferred = (p?.pending_tool === "chat" || !p?.pending_tool)
           ? await selectToolIntent(text, userAi.config, userAi.keys)
           : "chat";
-        if (inferred === "web") return reply(m, update.update_id, "web");
+        if (inferred === "web") return await reply(m, update.update_id, "web");
         if (inferred !== "chat")
-          return forward({ ...update, message: { ...m, saeed_auto_tool: inferred } });
-        return reply(m, update.update_id);
+          return await forward({ ...update, message: { ...m, saeed_auto_tool: inferred } });
+        return await reply(m, update.update_id);
       } catch (e) {
         console.error("ROUTER", String(e).slice(0, 80));
         // Telegram already has its 200, so nothing will be resent: the user has
@@ -429,8 +430,9 @@ Deno.serve(async (req) => {
             user.id,
             c
               ? "⚠️ این دکمه عمل نکرد؛ دوباره بزن."
-              : "⚠️ پیامت پردازش نشد؛ لطفاً دوباره بفرستش.",
+              : "⚠️ پردازش پیامت کامل نشد. اگر درخواست ثبت کاری بود، اول وضعیتش رو بررسی کن؛ اگر جوابی نگرفتی دوباره بفرستش.",
           );
+          if (!c) await clearReplyWatch(db, update.update_id, user.id);
         } catch {}
       }
     })(),

@@ -1,5 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.57.0";
 import { APP_VERSION } from "../_shared/version.ts";
+import { checkAccess, readAccessEnv } from "../_shared/access.ts";
+import { notifyStaleReplies } from "../_shared/reply-watchdog.ts";
 import { runTick } from "../_shared/dispatch.ts";
 import type { VoiceConfig } from "../_shared/morning-voice.ts";
 import { createTg, sendPlain } from "../_shared/telegram.ts";
@@ -50,6 +52,17 @@ Deno.serve(async (request) => {
   if (!/^[a-f0-9]{64}$/.test(candidate)) return new Response("Unauthorized", { status: 401 });
   const { data: authorized, error: authError } = await db!.rpc("saeed_ai_authenticate_reminder_cron", { p_candidate: candidate });
   if (authError || authorized !== true) return new Response("Unauthorized", { status: 401 });
-  const result = await runTick(deps());
-  return Response.json(result, { status: result.ok ? 200 : 500 });
+  // Isolate recovery from the ordinary reminder/briefing scheduler.
+  const [result, recovery] = await Promise.all([
+    runTick(deps()),
+    notifyStaleReplies(
+      db!,
+      async (id) => await checkAccess(db!, readAccessEnv(Deno.env), id, { id, type: "private" }) === "allowed",
+      send,
+    ).catch(() => {
+      console.error("REPLY_WATCH_TICK");
+      return { error: "REPLY_WATCH_TICK" };
+    }),
+  ]);
+  return Response.json({ ...result, reply_recovery: recovery }, { status: result.ok ? 200 : 500 });
 });

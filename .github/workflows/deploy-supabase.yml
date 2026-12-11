@@ -110,8 +110,8 @@ jobs:
             -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" -H 'Content-Type: application/json' \
             --data '{"query":"select coalesce((select substring(prosrc from '"'"'[0-9]{14}'"'"') from pg_catalog.pg_proc where proname = '"'"'saeed_ai_schema_version'"'"' and pronamespace = '"'"'public'"'"'::regnamespace), '"'"'none'"'"') as v"}' || echo 000)"
           if [ "$status" != "200" ] && [ "$status" != "201" ]; then
-            echo "::warning::Could not verify the live schema version (HTTP $status); make sure supabase/migrations up to $SCHEMA are applied."
-            exit 0
+            echo "::error::Could not verify the live schema version (HTTP $status); verify deploy-token access and apply migrations up to $SCHEMA before retrying."
+            exit 1
           fi
           live="$(jq -r '.[0].v // empty' response.json 2>/dev/null || true)"
           [ "$live" = "$SCHEMA" ] || { echo "::error::Live schema is '${live:-unknown}', code requires $SCHEMA. Apply supabase/migrations first."; exit 1; }
