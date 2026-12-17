@@ -73,7 +73,9 @@ test('latency wins are wired: parallel pre-flight, reused gateway context, cache
   assert.match(gateway, /Promise\.all\(\[/);
   assert.match(gateway, /reply\(m, update\.update_id, null, preloaded\)/);
   const conversation = src('saeed-ai-ui/core/conversation.ts');
-  assert.match(conversation, /userTimeZone\(db, id\)/);
+  const chatEngine = src('_shared/chat-engine.ts');
+  assert.match(conversation, /loadChatContext/);
+  assert.match(chatEngine, /userTimeZone\(db, id\)/);
   assert.match(conversation, /systemPrompt\(pref, memories, \{ now: new Date\(\), timeZone \}\)/);
   const work = src('saeed-ai-v7/core/work.ts');
   assert.match(work, /Promise\.all\(\[\s*preloaded\.userAi[\s\S]{0,160}preloaded\.p[\s\S]{0,120}pref\(id\)/);

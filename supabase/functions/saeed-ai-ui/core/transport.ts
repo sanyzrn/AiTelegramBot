@@ -1,6 +1,7 @@
 /** Nexa saeed-ai-ui transport module: webhook secret, Telegram output and processor forwarding. */
-import { ACCESS, BASE, TOKEN, db, tg } from "./state.ts";
+import { ACCESS, BASE, TOKEN, WEBAPP_URL, admin, db, tg } from "./state.ts";
 import { checkAccess, type AccessVerdict } from "../../_shared/access.ts";
+import { keyboard } from "../../_shared/menu.ts";
 import { safeEqual, sendPlain, webhookSecret, type TgUpdate } from "../../_shared/telegram.ts";
 
 let HOOK = "";
@@ -13,8 +14,8 @@ export async function hook() {
 export const equal = safeEqual;
 export { tg };
 
-export function send(chat: number, text: string) {
-  return sendPlain(tg, chat, text);
+export function send(chat: number, text: string, page: string | null = null, id: number = chat) {
+  return sendPlain(tg, chat, text, page ? { reply_markup: keyboard(page, admin(id), WEBAPP_URL) } : {});
 }
 
 /**

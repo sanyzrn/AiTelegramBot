@@ -5,6 +5,13 @@
 
 # Nexa · Telegram bot
 
+## v10.11.0 one shared chat engine for gateway and processor
+
+- **Same chat behavior everywhere.** Text chat and web answers in the gateway and processor now use one shared engine (`_shared/chat-engine.ts`): the same 12-turn merged history (including when the user replies to a message — the processor used to drop history for quoted replies), the same quote format, the same system prompt inputs (memories and timezone), the same streaming/search model options, and the same answer cleanup that removes a repeated «من نکسا هستم» opener. Web search in the processor now also receives recent conversation context like the gateway.
+- **Same error handling.** Failed chat/web replies use one error text and the same «تلاش مجدد» keyboard on both paths. Gateway chat failures are now stored in the existing retry table, so the button can retry them through the processor; both paths refund quota, delete the failed user row and record the failed metric in the same way.
+- **Shorter intent path.** The gateway loads the per-user AI context in parallel with the rate, admin-flow and preferences lookups, so the classifier no longer waits for an extra database round trip. Forwarded tool messages still carry `saeed_auto_tool` so the processor skips its classifier; chat and web are classified once.
+- **Same answer formatting.** Both entrypoints delegate Markdown/code-block delivery to `_shared/delivery.ts`, so prose, copyable code blocks and summary blocks render identically.
+
 ## v10.10.0 message reactions, typo-tolerant intent and a cheekier assistant
 
 - **Message reactions.** Nexa reacts 👀 to an accepted message right away, then swaps it for a fitting emoji from Telegram's allowed reaction set: 👌 for reminders, tasks, expenses and lists; 🤣 or 🤩 for joke/roast/story/horoscope tools; 👏 for writing tools; ⚡ for web search; 🥰/🤗/😁 for chat; 🤔 when something fails. Reactions are best effort and never block or fail a reply.

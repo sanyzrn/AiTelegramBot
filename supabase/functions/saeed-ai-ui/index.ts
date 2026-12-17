@@ -285,6 +285,7 @@ Deno.serve(async (req) => {
       v10_9_progressive_replies: true,
       v10_10_reactions: true,
       v10_10_typo_intent: true,
+      v10_11_shared_chat: true,
     });
   const secretOk = async () => ready() && equal(req.headers.get("X-Telegram-Bot-Api-Secret-Token") || "", await hook());
   // Diagnostics and webhook setup are privileged: only a caller that already
@@ -413,7 +414,9 @@ Deno.serve(async (req) => {
         }
         // Independent lookups run together instead of one after another, so the
         // normal chat path reaches the model sooner.
-        const [rateOk, adminFlow, prefRead] = await Promise.all([
+        // The per-user AI context starts together with the routing lookups so
+        // the intent classifier no longer waits for one extra database round trip.
+        const [rateOk, adminFlow, prefRead, userAi] = await Promise.all([
           isAdmin ? Promise.resolve(true) : withinRate(user.id, RATE_LIMIT),
           isAdmin
             ? db
@@ -427,6 +430,7 @@ Deno.serve(async (req) => {
             .select("tone,answer_length,language,pending_tool")
             .eq("telegram_user_id", user.id)
             .maybeSingle(),
+          userConfig(user.id),
         ]);
         if (!rateOk) {
           await send(user.id, "🐢 یکم آروم‌تر حاجی! چند ثانیه صبر کن و دوباره بفرست. 😅");
@@ -440,7 +444,6 @@ Deno.serve(async (req) => {
         // Typing feedback starts before the classifier instead of after it.
         tg("sendChatAction", { chat_id: chat.id, action: "typing" }).catch(() => {});
         // The menu is a shortcut, not a prerequisite for using a tool.
-        const userAi = await userConfig(user.id);
         let classifyMs = 0;
         const inferred = (p?.pending_tool === "chat" || !p?.pending_tool)
           ? await (async () => {

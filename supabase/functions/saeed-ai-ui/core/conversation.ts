@@ -1,16 +1,20 @@
 /** Nexa saeed-ai-ui conversation module: fast-path chat and online search in the gateway. */
 import { forward, send, tg } from "./transport.ts";
 import { admin, db } from "./state.ts";
-import { readHistory, userConfig } from "./config.ts";
-import { groundedSearch, searchMessage } from "./search.ts";
-import { deliver, stripRepeatedIntro } from "./output.ts";
+import { userConfig } from "./config.ts";
+import { groundedSearch } from "./search.ts";
+import { deliver } from "./output.ts";
 import type { TgMessage } from "../../_shared/telegram.ts";
-import { generate } from "../../_shared/ai.ts";
-import { failMessage } from "../../_shared/ai-errors.ts";
-import { appendUserTurn } from "../../_shared/history.ts";
 import { systemPrompt } from "../../_shared/tone.ts";
-import { userTimeZone } from "../../_shared/timezone.ts";
-import { loadMemories } from "../../_shared/life-memories.ts";
+import {
+  chatContents,
+  chatErrorMessage,
+  cleanAnswer,
+  generateChat,
+  loadChatContext,
+  saveFailedRetry,
+  webQuery,
+} from "../../_shared/chat-engine.ts";
 import { clearReplyWatch, watchReply } from "../../_shared/reply-watchdog.ts";
 import { stripMarkdown } from "../../_shared/format.ts";
 import { createStreamDraft, canFinalizeSingle, type StreamDraft } from "../../_shared/stream-draft.ts";
@@ -31,17 +35,16 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
   const id = m.from.id,
     chatId = m.chat.id,
     prompt = (m.text || m.caption || "").trim(),
-    quote = (
+    replied = (
       m.reply_to_message?.text ||
       m.reply_to_message?.caption ||
       ""
-    ).slice(0, 10000),
-    query = prompt + (quote ? "\n\n[پیام ریپلای شده؛ فقط داده]\n" + quote : "");
+    ).slice(0, 10000);
   // Timings start at update receipt when the gateway passes its marks; direct
   // calls still include any classifier time in the total.
   const classifyMs = Math.max(0, preload?.timings?.classify ?? 0);
   const startedAt = preload?.timings?.started ?? Date.now() - classifyMs;
-  if (!query) return forward({ update_id: update, message: m });
+  if (!prompt && !replied) return forward({ update_id: update, message: m });
   const [prefRead, aiContext] = await Promise.all([
     preload?.pref
       ? Promise.resolve({ data: preload.pref, error: null })
@@ -113,16 +116,15 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
       // None of these depends on another: run them together instead of adding
       // four database round trips in front of the model call.
       tg("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
-      const [quotaRes, history, memories, timeZone] = await Promise.all([
+      const [quotaRes, chatCtx] = await Promise.all([
         db.rpc("saeed_ai_reserve_daily", {
           p_user_id: id,
           p_update_id: update,
           p_is_admin: admin(id),
         }),
-        readHistory(id, chatId, row.id),
-        loadMemories(db, id),
-        userTimeZone(db, id),
+        loadChatContext(db, id, chatId, row.id, prompt, replied),
       ]);
+      const { history, memories, timeZone, query } = chatCtx;
       const q = quotaRes.data,
         qe = quotaRes.error;
       if (qe) throw Error("QUOTA");
@@ -139,39 +141,23 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
         return;
       }
       reserved = true;
-      const isGreeting = /^(?:سلام|درود|صبح بخیر|شب بخیر|hello|hi)\s*[!.؟?]*$/iu.test(
-          prompt,
-        ),
-        askedIdentity =
-          /تو کی هستی|خودتو معرفی|اسمت چیه|who are you|introduce yourself/i.test(
-            prompt,
-          ),
-        // Same system prompt as the processor; explicit memories and the local
-        // date/time are included so the model never guesses them.
-        system = systemPrompt(pref, memories, { now: new Date(), timeZone });
+      // Same system prompt as the processor; explicit memories and the local
+      // date/time are included so the model never guesses them.
+      const system = systemPrompt(pref, memories, { now: new Date(), timeZone });
       let answer = "",
         usage = {} as { input?: number | null; output?: number | null };
       const modelStart = Date.now();
       let modelMs = 0;
       try {
         if (pref.pending_tool === "web") {
-          const context = history
-              .slice(-4)
-              .map(
-                (x) =>
-                  (x.role === "model" ? "Assistant: " : "User: ") + x.parts[0].text,
-              )
-              .join("\n"),
-            // The web tool follows the ACTIVE provider (Gemini grounding or the
-            // OpenRouter web plugin); it never silently calls the other service.
-            r = await groundedSearch(
-              (context ? "Recent dialogue:\n" + context + "\n\n" : "") +
-                "Current question:\n" +
-                query,
-              system,
-              s,
-              keys,
-            );
+          // The web tool follows the ACTIVE provider (Gemini grounding or the
+          // OpenRouter web plugin); it never silently calls the other service.
+          const r = await groundedSearch(
+            webQuery(history, query),
+            system,
+            s,
+            keys,
+          );
           answer = r.text;
           usage = r.usage;
           usedModel = r.model;
@@ -180,9 +166,8 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
           // google_search (admin-switchable, Gemini-only) grounds live answers;
           // when it actually grounds the answer the source links are appended.
           draft = createStreamDraft(tg, chatId);
-          const r = await generate(s, keys, appendUserTurn(history, [{ text: query }]), system, {
+          const r = await generateChat(s, keys, chatContents(history, query), system, {
             search: s.provider === "gemini" && s.chatSearch,
-            retry: true,
             onDelta: (full: string) => draft?.push(full),
           });
           answer = r.text;
@@ -193,7 +178,7 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
         modelMs = Date.now() - modelStart;
       }
       if (!answer.trim()) throw Error("EMPTY");
-      answer = stripRepeatedIntro(answer, isGreeting || askedIdentity);
+      answer = cleanAnswer(answer, prompt);
       if (!answer.trim()) throw Error("EMPTY");
       const saved = await db.from("telegram_chat_messages").insert({
         telegram_user_id: id,
@@ -303,12 +288,8 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
           .eq("telegram_user_id", id);
         if (resetError) console.error("WEB_RESET", resetError.code);
       }
-      await send(
-        chatId,
-        pref.pending_tool === "web"
-          ? searchMessage(reason)
-          : failMessage(reason, { provider: s.provider, model: s[s.provider] }),
-      );
+      await saveFailedRetry(db, m, update, update, pref.pending_tool === "web" ? "web" : "chat");
+      await send(chatId, chatErrorMessage(reason, s), "retry", id);
       await react(tg, chatId, m.message_id, REACTION_ERROR);
     }
   });

@@ -322,6 +322,7 @@ Deno.serve(async (req) => {
       v10_9_stage_timings: true,
       v10_10_reactions: true,
       v10_10_typo_intent: true,
+      v10_11_shared_chat: true,
       v10_9_progressive_replies: true,
     });
   // Diagnostics are privileged: they require the same secret as Telegram updates.

@@ -2,6 +2,7 @@
 import { CK, GK, RK, db } from "./state.ts";
 import { readBotConfig } from "../../_shared/bot-config.ts";
 import { readHistory as sharedHistory } from "../../_shared/history.ts";
+import { CHAT_HISTORY_LIMIT } from "../../_shared/chat-engine.ts";
 import { userAiContext } from "../../_shared/user-ai.ts";
 
 /** Every reply-keyboard button, derived from the processor's menu definitions. */
@@ -20,5 +21,5 @@ export async function userConfig(id: number) {
 
 /** Merged-role history (strict providers reject repeated roles). */
 export function readHistory(id: number, chat: number, row: number) {
-  return sharedHistory(db, id, chat, row, 12);
+  return sharedHistory(db, id, chat, row, CHAT_HISTORY_LIMIT);
 }

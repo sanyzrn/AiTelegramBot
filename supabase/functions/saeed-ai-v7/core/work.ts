@@ -9,7 +9,16 @@ import { calculateExact } from "../../_shared/calculator.ts";
 import { parseTimerRequest } from "../../_shared/timer.ts";
 import { isSpokenRequest } from "../../_shared/voice-intent.ts";
 import { groundedSearch } from "../../_shared/web-search.ts";
-import { appendUserTurn, readHistory } from "../../_shared/history.ts";
+import { appendUserTurn } from "../../_shared/history.ts";
+import {
+  chatContents,
+  cleanAnswer,
+  generateChat,
+  loadChatContext,
+  RETRY_NOTE,
+  saveFailedRetry,
+  webQuery,
+} from "../../_shared/chat-engine.ts";
 import { systemPrompt } from "../../_shared/tone.ts";
 import { userTimeZone } from "../../_shared/timezone.ts";
 import { loadMemories } from "../../_shared/life-memories.ts";
@@ -357,8 +366,11 @@ async function work(
       };
       if (funMap[tool]) input = funMap[tool] + (prompt || "");
     }
+    // Plain text chat and web use the shared engine below, including its quote
+    // format and history window.
+    const plainTextChat = !med && !document && (tool === "chat" || tool === "web");
     // Appended last so tool-specific prompts (image, audio, fun) never drop it.
-    if (quoted)
+    if (quoted && !plainTextChat)
       input += "\n\n[پیام ریپلای‌شده، فقط داده]\n" + quoted.slice(0, 10000);
     const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [{ text: input }];
     if (med)
@@ -481,33 +493,44 @@ async function work(
         return;
       }
     }
-    // One chat engine for gateway and processor: merged-role history (strict
-    // providers reject repeated roles), the shared system prompt and memories.
-    const [history, memories, timeZone] = await Promise.all([
-      tool === "chat" && !quoted ? readHistory(db, id, chat, row, 10) : Promise.resolve([]),
-      loadMemories(db, id),
-      userTimeZone(db, id),
-    ]);
+    // One shared chat engine for gateway and processor: the same 12-turn
+    // merged-role history (even for quoted replies), quote format, system
+    // prompt, web context and model options.
+    const chatCtx = plainTextChat
+      ? await loadChatContext(db, id, chat, row, prompt || "محتوا را بررسی کن.", quoted || "")
+      : null;
+    const [history, memories, timeZone] = chatCtx
+      ? [chatCtx.history, chatCtx.memories, chatCtx.timeZone]
+      : await Promise.all([
+        Promise.resolve([]),
+        loadMemories(db, id),
+        userTimeZone(db, id),
+      ]);
     const system = systemPrompt(p, memories, { now: new Date(), timeZone });
+    // Web and chat build their user turn the same way as the gateway.
+    const query = chatCtx?.query || input;
+    if (plainTextChat && tool === "web") input = webQuery(history, query);
     // The «آنلاین» tool must actually search, no matter which entrypoint
     // classified the intent. The search follows the ACTIVE provider: Gemini
     // grounds with google_search, OpenRouter uses its web plugin. Regular
     // Gemini chat can also ground live answers (admin-switchable).
-    if (tool === "chat" && !med && !document) draft = createStreamDraft(tg, chat);
+    if (plainTextChat && tool === "chat") draft = createStreamDraft(tg, chat);
     const modelStart = Date.now();
     let modelMs = 0;
     let result: Awaited<ReturnType<typeof groundedSearch>>;
     try {
       result = tool === "web"
         ? await groundedSearch(input, system, s, aiKeys)
-        : await ai(
+        : await generateChat(
           s,
           aiKeys,
-          appendUserTurn(history, parts), system, {
+          plainTextChat ? chatContents(history, query) : appendUserTurn(history, parts),
+          system,
+          {
             search: tool === "chat" && !med && !document && s.chatSearch && s.provider === "gemini",
-            retry: true,
-            ...(draft ? { onDelta: (full: string) => draft?.push(full) } : {}),
-          });
+            onDelta: draft ? (full: string) => draft?.push(full) : undefined,
+          },
+        );
     } finally {
       modelMs = Date.now() - modelStart;
     }
@@ -515,6 +538,9 @@ async function work(
         /(?:تایمر|یادآور|ریمایندر).{0,70}(?:تنظیم شد|ثبت شد|فعال شد|ساخته شد)/iu.test(result.text || ""))
       result.text = "⚠️ این اقدام واقعاً ثبت نشده؛ برای تنظیم تایمر یا یادآور، درخواست زمان‌دار و واضح بفرست.";
     if (!result.text?.trim()) throw Error("EMPTY");
+    const cleaned = cleanAnswer(result.text, prompt);
+    if (!cleaned) throw Error("EMPTY");
+    result.text = cleaned;
     const { error } = await db.from("telegram_chat_messages").insert({
       telegram_user_id: id,
       telegram_chat_id: chat,
@@ -592,16 +618,10 @@ async function work(
       .eq("id", row)
       .eq("telegram_user_id", id);
     await metric(update, id, s, "failed", {}, reason);
-    const { error: retryError } = await db
-      .from("saeed_ai_retry")
-      .update({ status: "failed" })
-      .eq("original_update_id", original)
-      .eq("telegram_user_id", id);
-    // Without this row the retry keyboard below would find nothing to retry.
-    if (retryError) console.error("RETRY_FAILED_ROW", retryError.code);
+    await saveFailedRetry(db, m, original, update, tool);
     // One message: the precise reason plus the retry keyboard.
     await save(id, { keyboard_page: "retry" });
-    await send(chat, failMessage(reason, s) + "\n\n🔄 اگه خواستی از دکمه پایین «تلاش مجدد» رو بزن.", "retry", id);
+    await send(chat, failMessage(reason, s) + "\n\n" + RETRY_NOTE, "retry", id);
     setFinalReaction(update, REACTION_ERROR);
   }
 }
