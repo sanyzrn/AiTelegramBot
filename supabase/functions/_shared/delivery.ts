@@ -55,10 +55,14 @@ export async function deliverAnswer(
   text: string,
   tool: string,
   prompt: string,
+  extra: Record<string, unknown> = {},
 ) {
-  for (const [type, body, language] of sections(text, tool, prompt)) {
+  const parts = sections(text, tool, prompt);
+  for (let p = 0; p < parts.length; p++) {
+    const [type, body, language] = parts[p];
+    const lastSection = p === parts.length - 1;
     if (type !== "code") {
-      await sendRich(tg, chat, body);
+      await sendRich(tg, chat, body, lastSection ? extra : {});
       continue;
     }
     const chars = Array.from(String(body)),
@@ -68,10 +72,12 @@ export async function deliverAnswer(
         block = lang
           ? `<pre><code class="language-${escapeHtml(lang)}">${data}</code></pre>`
           : `<pre>${data}</pre>`;
+      const lastChunk = lastSection && i + 2500 >= chars.length;
       await tg("sendMessage", {
         chat_id: chat,
         parse_mode: "HTML",
         text: block,
+        ...(lastChunk ? extra : {}),
       });
     }
   }

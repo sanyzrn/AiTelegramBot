@@ -8,6 +8,12 @@ export const esc = escapeHtml;
 export { stripRepeatedIntro };
 
 /** Deliver a chat/web answer through the shared delivery module. */
-export function deliver(chat: number, answer: string, tool: string, prompt: string) {
-  return deliverAnswer(tg, chat, answer, tool, prompt);
+export function deliver(
+  chat: number,
+  answer: string,
+  tool: string,
+  prompt: string,
+  extra: Record<string, unknown> = {},
+) {
+  return deliverAnswer(tg, chat, answer, tool, prompt, extra);
 }

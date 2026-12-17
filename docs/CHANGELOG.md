@@ -5,6 +5,13 @@
 
 # Nexa · Telegram bot
 
+## v10.13.0 personality modes, streaks and shorter/longer buttons
+
+- **Selectable personality modes.** Users can type «حالت شاعر»، «حالت طنز»، «حالت مربی» (coach)، «حالت رسمی»، «حالت عاشقانه»، «حالت خلاق» or «حالت عادی» (in the gateway or processor). The command maps to the existing `tone` preference — no schema change — and replies with a short confirmation. Aliases and guides live in `_shared/persona.ts`; the existing tone guides in `_shared/tone.ts` give each mode its voice.
+- **Daily streak and milestone celebrations.** `_shared/streak.ts` reads successful days from existing `saeed_ai_metrics` rows (Asia/Tehran days) and celebrates consecutive-day streaks at 7, 30, 100 and 365 days. One celebration per user per day per isolate; best effort and never blocks the answer.
+- **Shorter / longer buttons under answers.** Chat, web and tool answers now carry inline «⚡ کوتاه‌تر» and «📚 بیشتر» buttons (`_shared/answer-actions.ts`). Tapping one rewrites the latest answer for the same original question in the processor, with the same quota, cost guard, warning and error handling as other AI calls. Delivery and streaming drafts attach the keyboard to the last message only.
+- **Health flags:** `v10_13_persona`, `v10_13_streak`, `v10_13_answer_actions` on both entrypoints. No migration or `telegram_bot_config` key change.
+
 ## v10.12.1 review fixes
 
 - **Consistent usage cap metric.** The voice-out path (`speak`, «بخونش») now records an `unavailable / USAGE_LIMIT` metric when the daily cap blocks it and refunds the quota, matching gateway chat and processor requests.

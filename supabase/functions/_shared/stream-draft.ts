@@ -18,8 +18,8 @@ export function canFinalizeSingle(answer: string, tool: string, prompt: string):
 export type StreamDraft = {
   /** Feed the accumulated streamed text; updates are throttled and serialized. */
   push(full: string): void;
-  /** Replace the draft with the final formatted answer. Returns true when consumed. */
-  finalize(answer: string): Promise<boolean>;
+  /** Replace the draft with the final formatted answer (optional reply markup). */
+  finalize(answer: string, extra?: Record<string, unknown>): Promise<boolean>;
   /** Delete an unfinished draft; safe to call at any time. */
   discard(): Promise<void>;
 };
@@ -45,13 +45,18 @@ export function createStreamDraft(
     lastSent = 0;
   let chain: Promise<void> = Promise.resolve();
 
-  const write = async (markdown: string, method: "sendMessage" | "editMessageText"): Promise<boolean> => {
+  const write = async (
+    markdown: string,
+    method: "sendMessage" | "editMessageText",
+    extra: Record<string, unknown> = {},
+  ): Promise<boolean> => {
     const payload = (text: string, html: boolean) => ({
       chat_id: chat,
       ...(method === "editMessageText" ? { message_id: messageId } : {}),
       text,
       ...(html ? { parse_mode: "HTML" } : {}),
       link_preview_options: { is_disabled: true },
+      ...extra,
     });
     try {
       const r = await tg(method, payload(markdownToTelegramHtml(markdown), true));
@@ -108,12 +113,12 @@ export function createStreamDraft(
       latest = String(full || "");
       tick();
     },
-    async finalize(answer: string) {
+    async finalize(answer: string, extra: Record<string, unknown> = {}) {
       if (closed) return false;
       closed = true;
       await chain;
       if (failed || !messageId) return false;
-      const ok = await write(answer, "editMessageText");
+      const ok = await write(answer, "editMessageText", extra);
       // A consumed draft must never be deleted by a later discard()/catch.
       if (ok) messageId = undefined;
       return ok;

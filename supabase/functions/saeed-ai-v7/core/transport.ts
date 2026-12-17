@@ -29,6 +29,12 @@ export async function sendSpoiler(chat: number, q: string, a: string) {
 }
 
 /** Split fenced code into copyable blocks; prose is rendered from Markdown. */
-export function deliver(chat: number, text: string, tool: string, prompt: string) {
-  return deliverAnswer(tg, chat, text, tool, prompt);
+export function deliver(
+  chat: number,
+  text: string,
+  tool: string,
+  prompt: string,
+  extra: Record<string, unknown> = {},
+) {
+  return deliverAnswer(tg, chat, text, tool, prompt, extra);
 }

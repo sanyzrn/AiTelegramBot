@@ -51,6 +51,8 @@ import {
 } from "../../_shared/recovery.ts";
 import { saveTasks, scheduleRealTimer, setReminder } from "./life.ts";
 import { maybeAlertAdminFailure } from "../../_shared/error-monitor.ts";
+import { answerKeyboardMarkup, answerTransformPrompt, type AnswerMode } from "../../_shared/answer-actions.ts";
+import { maybeCelebrateStreak } from "../../_shared/streak.ts";
 import {
   checkUsage,
   claimUsageWarning,
@@ -592,14 +594,16 @@ async function work(
       const sp = result.text.split(/پاسخ:/);
       await sendSpoiler(chat, sp[0].trim(), sp.slice(1).join("").trim());
     } else {
+      const answerMarkup = answerKeyboardMarkup(original);
+      const answerExtra: Record<string, unknown> = answerMarkup ? { reply_markup: answerMarkup } : {};
       let shownByDraft = false;
       if (draft && canFinalizeSingle(result.text, tool, prompt)) {
-        shownByDraft = await draft.finalize(result.text);
+        shownByDraft = await draft.finalize(result.text, answerExtra);
       }
       if (!shownByDraft) {
         await draft?.discard();
         try {
-          await deliver(chat, result.text, tool, prompt);
+          await deliver(chat, result.text, tool, prompt, answerExtra);
         } catch (deliveryError) {
           // The answer is already saved: a formatting failure must never hide it.
           try {
@@ -626,6 +630,7 @@ async function work(
         await send(chat, usageWarningMessage(usageGuard));
       } catch { /* warning is best-effort */ }
     }
+    await maybeCelebrateStreak(db, id, (text) => send(chat, text)).catch(() => {});
     setFinalReaction(update, pickReaction({ tool, prompt, ok: true }));
   } catch (e) {
     const reason = e instanceof Error ? e.message : "ERROR";
@@ -695,6 +700,90 @@ export async function retry(id: number, chat: number, update: number) {
     (m.text || m.caption || "").trim(),
     null,
   );
+}
+
+/**
+ * «⚡ کوتاه‌تر» / «📚 بیشتر» under an answer: rewrite the latest answer for the
+ * original question (the user row keeps telegram_update_id = original update).
+ * Charged and guarded like any AI request.
+ */
+export async function transformAnswer(
+  id: number,
+  chat: number,
+  update: number,
+  mode: AnswerMode,
+  originalUpdate: number,
+) {
+  const { data: urow, error: uerr } = await db
+    .from("telegram_chat_messages")
+    .select("id,body")
+    .eq("telegram_user_id", id)
+    .eq("telegram_chat_id", chat)
+    .eq("role", "user")
+    .eq("telegram_update_id", originalUpdate)
+    .maybeSingle();
+  if (uerr) throw Error("TRANSFORM_READ");
+  if (!urow?.id) return send(chat, "⚠️ متن پاسخ قبلی رو پیدا نکردم؛ سؤالت رو دوباره بفرست.");
+  const { data: arow, error: aerr } = await db
+    .from("telegram_chat_messages")
+    .select("body")
+    .eq("telegram_user_id", id)
+    .eq("telegram_chat_id", chat)
+    .eq("role", "model")
+    .gt("id", urow.id)
+    .order("id", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (aerr) throw Error("TRANSFORM_READ");
+  const previous = String(arow?.body || "").trim();
+  if (!previous) return send(chat, "⚠️ متن پاسخ قبلی رو پیدا نکردم؛ سؤالت رو دوباره بفرست.");
+  if (!(await charge(id, chat, update))) return;
+  const [userAi, p] = await Promise.all([userCfg(id), pref(id)]);
+  const s = userAi.config;
+  const guard = await checkUsage(db, id, { personal: userAi.personal, admin: admin(id) }).catch((usageError) => {
+    console.error("USAGE_CHECK", String(usageError).slice(0, 80));
+    return null;
+  });
+  if (guard && !guard.allowed) {
+    if (Number.isSafeInteger(update) && update > 0) {
+      await refund(update);
+      await metric(update, id, s, "unavailable", {}, "USAGE_LIMIT");
+    }
+    return send(chat, usageLimitMessage(guard));
+  }
+  try {
+    tg("sendChatAction", { chat_id: chat, action: "typing" }).catch(() => {});
+    const [memories, timeZone] = await Promise.all([loadMemories(db, id), userTimeZone(db, id)]);
+    const system = systemPrompt(p, memories, { now: new Date(), timeZone });
+    const r = await generateChat(
+      s,
+      userAi.keys,
+      [{ role: "user", parts: [{ text: answerTransformPrompt(mode, String(urow.body || ""), previous) }] }],
+      system,
+      { search: false },
+    );
+    const cleaned = cleanAnswer(r.text || "", mode === "less" ? "کوتاه کن" : "مفصل کن").trim();
+    if (!cleaned) throw Error("EMPTY");
+    const saved = await db.from("telegram_chat_messages").insert({
+      telegram_user_id: id,
+      telegram_chat_id: chat,
+      role: "model",
+      kind: "text",
+      body: cleaned,
+    });
+    if (saved.error) throw Error("ANSWER_SAVE");
+    const markup = answerKeyboardMarkup(originalUpdate);
+    await deliver(chat, cleaned, "chat", "", markup ? { reply_markup: markup } : {});
+    await metric(update, id, s, "success", r.usage, "", r.model, r.provider);
+    if (guard?.warning && claimUsageWarning(id, guard.day))
+      await send(chat, usageWarningMessage(guard)).catch(() => {});
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : "ERROR";
+    console.error("TRANSFORM", reason);
+    if (Number.isSafeInteger(update) && update > 0) await refund(update);
+    await metric(update, id, s, "failed", {}, reason);
+    await send(chat, failMessage(reason, s));
+  }
 }
 
 /**

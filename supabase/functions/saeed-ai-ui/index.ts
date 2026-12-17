@@ -14,6 +14,7 @@ import { validatePersonalApiKey } from "../_shared/user-ai.ts";
 import { isProvider } from "../_shared/bot-config.ts";
 import { isValidCustomModel, normalizeBaseUrl } from "../_shared/openai-compat.ts";
 import { react, REACTION_THINKING } from "../_shared/reactions.ts";
+import { detectPersonaCommand, personaAppliedMessage } from "../_shared/persona.ts";
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void };
 
 /**
@@ -289,6 +290,9 @@ Deno.serve(async (req) => {
       v10_12_error_monitor: true,
       v10_12_cost_guard: true,
       v10_12_fa_eval: true,
+      v10_13_persona: true,
+      v10_13_streak: true,
+      v10_13_answer_actions: true,
     });
   const secretOk = async () => ready() && equal(req.headers.get("X-Telegram-Bot-Api-Secret-Token") || "", await hook());
   // Diagnostics and webhook setup are privileged: only a caller that already
@@ -441,6 +445,20 @@ Deno.serve(async (req) => {
         }
         if (isAdmin && adminFlow.data?.pending_action) return await forward(update);
         const p = prefRead.data;
+        // «حالت شاعر» / «حالت مربی» … switches the saved tone (an existing
+        // preference column) without calling the model or forwarding.
+        const persona = detectPersonaCommand(text);
+        if (persona) {
+          const { error: personaError } = await db
+            .from("telegram_bot_preferences")
+            .upsert(
+              { telegram_user_id: user.id, tone: persona.tone, updated_at: new Date().toISOString() },
+              { onConflict: "telegram_user_id" },
+            );
+          if (personaError) throw Error("PERSONA_SAVE");
+          await send(user.id, personaAppliedMessage(persona));
+          return;
+        }
         // Every processor-side pending_tool must be forwarded, otherwise the
         // tools keyboard promises an action the gateway silently downgrades to chat.
         if (forwardsPendingTool(p?.pending_tool)) return await forward(update);

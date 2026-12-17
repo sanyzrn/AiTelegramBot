@@ -22,6 +22,8 @@ import { encodeTimings } from "../../_shared/latency.ts";
 import { react, pickReaction, REACTION_ERROR } from "../../_shared/reactions.ts";
 import { ALREADY_HANDLED_MESSAGE, INTERRUPTED_PLAIN_MESSAGE, classifyAttempt } from "../../_shared/recovery.ts";
 import { maybeAlertAdminFailure } from "../../_shared/error-monitor.ts";
+import { answerKeyboardMarkup } from "../../_shared/answer-actions.ts";
+import { maybeCelebrateStreak } from "../../_shared/streak.ts";
 import {
   checkUsage,
   claimUsageWarning,
@@ -231,14 +233,16 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
             .update({ pending_tool: "chat", updated_at: new Date().toISOString() })
             .eq("telegram_user_id", id)
         : Promise.resolve({ error: null });
+      const answerMarkup = answerKeyboardMarkup(update);
+      const answerExtra: Record<string, unknown> = answerMarkup ? { reply_markup: answerMarkup } : {};
       let shownByDraft = false;
       if (draft && canFinalizeSingle(answer, pref.pending_tool, prompt)) {
-        shownByDraft = await draft.finalize(answer);
+        shownByDraft = await draft.finalize(answer, answerExtra);
       }
       if (!shownByDraft) {
         await draft?.discard();
         try {
-          await deliver(chatId, answer, pref.pending_tool, prompt);
+          await deliver(chatId, answer, pref.pending_tool, prompt, answerExtra);
         } catch (deliveryError) {
           // The answer is already saved: a formatting failure must never hide it.
           try {
@@ -280,6 +284,7 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
           await send(chatId, usageWarningMessage(guard));
         } catch { /* warning is best-effort */ }
       }
+      await maybeCelebrateStreak(db, id, (text) => send(chatId, text)).catch(() => {});
       await react(tg, chatId, m.message_id, pickReaction({
         tool: pref.pending_tool === "web" ? "web" : "chat",
         prompt,

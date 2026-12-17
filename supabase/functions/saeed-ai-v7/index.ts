@@ -14,7 +14,9 @@ import { equal, hook, send, tg } from "./core/transport.ts";
 import { ACCESS, WEBAPP_URL, admin, db, ready, reply } from "./core/state.ts";
 import { adminInput, exportAll, exportMd, pref, save, stats, userCfg, type Pref } from "./core/admin.ts";
 import type { UserAiContext } from "../_shared/user-ai.ts";
-import { charge, retry, speak, startWork } from "./core/work.ts";
+import { charge, retry, speak, startWork, transformAnswer } from "./core/work.ts";
+import { detectPersonaCommand, personaAppliedMessage } from "../_shared/persona.ts";
+import { parseAnswerAction } from "../_shared/answer-actions.ts";
 import { chooseVoice, handleVoiceReply, voiceAction } from "./core/voice.ts";
 import { MENU, TOOLS, keyboard, navigate, rows, show } from "./core/ui.ts";
 import { GUIDE_BUTTON } from "./core/menu.ts";
@@ -39,6 +41,8 @@ async function callbacks(c: NonNullable<TgUpdate["callback_query"]>, update: num
       message_id: c.message.message_id,
     });
   } catch {}
+  const ansAction = parseAnswerAction(a);
+  if (ansAction) return transformAnswer(id, chat, update, ansAction.mode, ansAction.originalUpdate);
   if (a === "act:md") return exportMd(id, chat);
   if (a.startsWith("retry:")) return retry(id, chat, update);
   if (a.startsWith("voice:")) {
@@ -103,6 +107,11 @@ async function message(original: TgMessage, update: number) {
   if (text && !text.startsWith("/") && !SPEAK.test(text) && (replied?.photo?.length || replied?.document))
     m = { ...m, text: "", caption: text, photo: replied.photo || null, document: replied.document || null, reply_to_message: null };
   if (m.photo || m.document) return mediaMessage(m, update, p);
+  const persona = text ? detectPersonaCommand(text) : null;
+  if (persona) {
+    await save(id, { tone: persona.tone });
+    return send(chat, personaAppliedMessage(persona));
+  }
   if (/^\/help(?:@\w+)?$/.test(text)) {
     await save(id, { pending_tool: "chat" });
     return show(id, chat, "guide");
@@ -326,6 +335,9 @@ Deno.serve(async (req) => {
       v10_12_error_monitor: true,
       v10_12_cost_guard: true,
       v10_12_fa_eval: true,
+      v10_13_persona: true,
+      v10_13_streak: true,
+      v10_13_answer_actions: true,
       v10_9_progressive_replies: true,
     });
   // Diagnostics are privileged: they require the same secret as Telegram updates.
