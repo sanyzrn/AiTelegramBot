@@ -5,6 +5,12 @@
 
 # Nexa · Telegram bot
 
+## v10.10.0 message reactions, typo-tolerant intent and a cheekier assistant
+
+- **Message reactions.** Nexa reacts 👀 to an accepted message right away, then swaps it for a fitting emoji from Telegram's allowed reaction set: 👌 for reminders, tasks, expenses and lists; 🤣 or 🤩 for joke/roast/story/horoscope tools; 👏 for writing tools; ⚡ for web search; 🥰/🤗/😁 for chat; 🤔 when something fails. Reactions are best effort and never block or fail a reply.
+- **Faster, forgiving reminders.** «ریمایندر واسه شنبه ساعت ۹ بذار»، common spellings and typos (ریمایندر، ریمندر، ریمایندر، ادم بنداز، یادم بذار، ری مایندر) and Persian/Arabic letter variants now go straight to the reminder tool without asking the user to retype a special phrase. Meaning questions like «ریمایندر چیه؟» and how-to questions stay chat. The intent classifier prompt also says to infer the intended action through typos, missing spaces and mixed Persian/English, and to prefer the matching tool over chat when the user asks to do something.
+- **Livelier, quicker assistant.** The shared prompt adds a quick, warm, playful and a little cheeky personality that matches the user's mood, tells the model to read misspellings and casual typing generously instead of correcting them, and removes the instruction that made it demand an exact command phrase when an action request reached chat.
+
 ## v10.9.0 stage timings, faster intent routing and streaming replies
 
 - **Stage timings in the admin report.** Every successful reply records its total time, model time and intent-classifier time in a compact value in the existing metrics row (no schema change). «📈 آمار و خطاها» now shows average total reply time, average model time, average classifier time and the rest (pre-flight + delivery).

@@ -8,6 +8,18 @@ const EXPLICIT_WEB =
 /** Live facts that almost always need Google Search, not training data. */
 const LIVE_FACTS =
   /(?:قیمت|نرخ|نرخِ|ارزش)\s*(?:الان|امروز|لحظه|فعلی|دلار|یورو|طلا|سکه|بیت|بیت‌کوین|مسکن|ارز|سکه|بنزین|نفت)|(?:خبر|رویداد|اتفاق|نتیجه|امتیاز)\s*(?:های?\s*)?(?:امروز|جدید|اخیر|آخرین|امسال)|(?:آب[\s‌]*و[\s‌]*هوا|هوا)ی?\s*(?:امروز|الان|فردا|این\s*هفته)|(?:چه\s*کسی|کی)\s+(?:برنده|رئیس|قهرمان|انتخاب)\s|who\s+(?:won|is|was)\s+(?:the\s+)?(?:latest|current|today|recent)|latest\s+(?:news|price|score|result)|today'?s\s+(?:news|price|weather|score)/iu;
+/** Fold Persian/Arabic letter variants, case and spacing so typos still match. */
+const fold = (text: string) =>
+  String(text || "")
+    .replace(/[يى]/g, "ی")
+    .replace(/ك/g, "ک")
+    .replace(/[أإآا]/g, "ا")
+    .replace(/[\u200c\s_.\-–—]+/g, "")
+    .toLowerCase();
+/** Reminder wording, including common misspellings and missing spaces. */
+const REMINDER_NOUN =
+  /(?:ریم[ای]+ی?ندر|ریمندر|ریمای?ندر|یادا?وری?|reminder|ی?ادم?(?:بنداز|بذار|بزار|بگذار|بزن|بساز|ثبتکن)|ی?ادم?نره|یادت?باشه|بهیادم(?:بیار|بنداز))/i;
+const ASKS_MEANING = /(?:چیه|چیست|یعنی\s*چی|چه\s*فرقی)/u;
 /** Classify only explicit current requests, never treat examples or questions as actions. */
 export function inferToolIntent(text: string): ToolIntent {
   const input = text.trim();
@@ -25,7 +37,11 @@ export function inferToolIntent(text: string): ToolIntent {
   if (/^\/city(?:\s|$)|^شهر(?:\s*من\s|\s*من$|\s*من\s*[:：]|\s*م\s|\s*م$|\s*صبح[‌\s-]*نامه\s|\s*[:：])/iu.test(input)) return "briefing";
   if (/^(?:\/shopping|لیست\s+خرید|به\s+لیست\s+خرید\s+اضافه\s+کن|خرید[‌\s-]*هام)/iu.test(input)) return "shopping";
   if (/^(?:\/expense|\/expenses|\/spend|خرج\s+|خرج[‌\s-]*هام|گزارش\s+خرج)/iu.test(input) || isExpenseCommand(input) || /^(?:ناهار|شام|صبحانه|بنزین|تاکسی|اسنپ|قهوه|خوراک|خرید|قبض|کرایه|اجاره|دارو|نان|سوخت|پارکینگ|سوپرمارکت|میوه|رستوران|کافه|فروشگاه)\s+[۰-۹٠-٩\d,٬،]+(?:\s*(?:هزار|میلیون))?\s*(?:تومان|تومن|ریال)?$/iu.test(input)) return "expenses";
-  if (/(?:یادم\s*بنداز|یادآور(?:ی)?\s*(?:بذار|بگذار|ثبت|تنظیم|بساز)|ریمایندر\s*(?:بذار|بگذار|ثبت|بساز)|remind\s+me|set\s+(?:a\s+)?reminder)/iu.test(input)) return "remind";
+  if (
+    /(?:یادم\s*بنداز|یادآور(?:ی)?\s*(?:بذار|بگذار|ثبت|تنظیم|بساز)|ریمایندر\s*(?:بذار|بگذار|ثبت|بساز)|remind\s+me|set\s+(?:a\s+)?reminder)/iu.test(input) ||
+    // Typos, missing spaces and casual spellings: «ریمایندر واسه شنبه ... بذار»، «ادم بنداز ...».
+    (REMINDER_NOUN.test(fold(input)) && !ASKS_MEANING.test(input))
+  ) return "remind";
   if (/https:\/\/github\.com\/[\w-]+\/[\w.-]+/i.test(input) && /(?:بررسی|تحلیل|audit|review|آنالیز)/iu.test(input)) return "repo";
   if (/(?:جستجو\s*کن|جست‌وجو\s*کن|آنلاین\s*بگرد|تو\s*اینترنت\s*بگرد|search\s+(?:the\s+)?web)/iu.test(input)) return "web";
   if (/(?:تسک(?:‌|\s)*(?:بساز|درست\s*کن|ثبت\s*کن)|لیست\s+کار(?:هام|هایم)?\s*(?:بساز|درست\s*کن)|create\s+(?:a\s+)?task\s*list)/iu.test(input)) return "tasks";

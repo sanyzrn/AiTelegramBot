@@ -13,6 +13,7 @@ import type { TgUpdate } from "../_shared/telegram.ts";
 import { validatePersonalApiKey } from "../_shared/user-ai.ts";
 import { isProvider } from "../_shared/bot-config.ts";
 import { isValidCustomModel, normalizeBaseUrl } from "../_shared/openai-compat.ts";
+import { react, REACTION_THINKING } from "../_shared/reactions.ts";
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void };
 
 /**
@@ -282,6 +283,8 @@ Deno.serve(async (req) => {
       v10_life_routing: true,
       v10_9_stage_timings: true,
       v10_9_progressive_replies: true,
+      v10_10_reactions: true,
+      v10_10_typo_intent: true,
     });
   const secretOk = async () => ready() && equal(req.headers.get("X-Telegram-Bot-Api-Secret-Token") || "", await hook());
   // Diagnostics and webhook setup are privileged: only a caller that already
@@ -392,6 +395,8 @@ Deno.serve(async (req) => {
   EdgeRuntime.waitUntil(Promise.all([syncMenuButton(), syncBotName()]));
   EdgeRuntime.waitUntil(
     (async () => {
+      // Instant receipt: one glance emoji before any routing, classifier or model work.
+      if (m?.message_id) react(tg, chat.id, m.message_id, REACTION_THINKING);
       try {
         if (c) return await forward(update);
         if (!m) return;

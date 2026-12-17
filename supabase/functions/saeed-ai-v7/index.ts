@@ -8,6 +8,8 @@ import { EXPORT_ALL, REPLY_TRANSLATE, SPEAK } from "../_shared/life-commands.ts"
 import { ASKS_FOR_RECEIPT, mediaTool } from "../_shared/media-intent.ts";
 import { calculateExact } from "../_shared/calculator.ts";
 import { parseTimerRequest, normalizeTimerDigits } from "../_shared/timer.ts";
+import { react, REACTION_ERROR } from "../_shared/reactions.ts";
+import { takeFinalReaction } from "./core/reaction.ts";
 import { equal, hook, send, tg } from "./core/transport.ts";
 import { ACCESS, WEBAPP_URL, admin, db, ready, reply } from "./core/state.ts";
 import { adminInput, exportAll, exportMd, pref, save, stats, userCfg, type Pref } from "./core/admin.ts";
@@ -318,6 +320,8 @@ Deno.serve(async (req) => {
       v10_voice_out: true,
       v10_timezones: true,
       v10_9_stage_timings: true,
+      v10_10_reactions: true,
+      v10_10_typo_intent: true,
       v10_9_progressive_replies: true,
     });
   // Diagnostics are privileged: they require the same secret as Telegram updates.
@@ -388,10 +392,12 @@ Deno.serve(async (req) => {
   }
   EdgeRuntime.waitUntil(
     (async () => {
+      let ok = true;
       try {
         if (c) await callbacks(c, update.update_id);
         else if (m) await message(m, update.update_id);
       } catch (e) {
+        ok = false;
         console.error("ROUTER", String(e).slice(0, 100));
         // Nothing was processed: say so instead of pointing at /start, which
         // would leave the user believing their message was handled.
@@ -403,6 +409,10 @@ Deno.serve(async (req) => {
               : failMessage(e) + "\n\nپیامت پردازش نشد؛ دوباره بفرستش.",
           );
         } catch {}
+      }
+      if (m) {
+        const chosen = takeFinalReaction(update.update_id);
+        await react(tg, chat.id, m.message_id, ok ? (chosen || "👍") : REACTION_ERROR);
       }
     })(),
   );

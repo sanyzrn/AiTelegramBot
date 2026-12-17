@@ -15,6 +15,7 @@ import { clearReplyWatch, watchReply } from "../../_shared/reply-watchdog.ts";
 import { stripMarkdown } from "../../_shared/format.ts";
 import { createStreamDraft, canFinalizeSingle, type StreamDraft } from "../../_shared/stream-draft.ts";
 import { encodeTimings } from "../../_shared/latency.ts";
+import { react, pickReaction, REACTION_ERROR } from "../../_shared/reactions.ts";
 import { ALREADY_HANDLED_MESSAGE, INTERRUPTED_PLAIN_MESSAGE, classifyAttempt } from "../../_shared/recovery.ts";
 
 type PrefFields = { tone: string; answer_length: string; language: string; pending_tool: string };
@@ -98,6 +99,7 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
       await send(chatId, INTERRUPTED_PLAIN_MESSAGE);
       await clearReplyWatch(db, update, id);
     }
+    await react(tg, chatId, m.message_id, "👍");
     return;
   }
   if (error || !row?.id) throw Error("INSERT");
@@ -254,6 +256,11 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
         // Bookkeeping must never turn a delivered answer into an error reply.
         console.error("BOOKKEEPING", e instanceof Error ? e.message.slice(0, 40) : "ERR");
       }
+      await react(tg, chatId, m.message_id, pickReaction({
+        tool: pref.pending_tool === "web" ? "web" : "chat",
+        prompt,
+        ok: true,
+      }));
     } catch (e) {
       const reason = e instanceof Error ? e.message : "UNKNOWN";
       console.error("TEXT", reason.slice(0, 80));
@@ -269,6 +276,7 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
         } catch {
           throw e;
         }
+        await react(tg, chatId, m.message_id, REACTION_ERROR);
         return;
       }
       if (reserved) {
@@ -301,6 +309,7 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
           ? searchMessage(reason)
           : failMessage(reason, { provider: s.provider, model: s[s.provider] }),
       );
+      await react(tg, chatId, m.message_id, REACTION_ERROR);
     }
   });
 }

@@ -30,6 +30,8 @@ import { clearReplyWatch, watchReply } from "../../_shared/reply-watchdog.ts";
 import { stripMarkdown } from "../../_shared/format.ts";
 import { createStreamDraft, canFinalizeSingle, type StreamDraft } from "../../_shared/stream-draft.ts";
 import { encodeTimings } from "../../_shared/latency.ts";
+import { pickReaction, REACTION_ERROR } from "../../_shared/reactions.ts";
+import { setFinalReaction } from "./reaction.ts";
 import {
   ALREADY_HANDLED_MESSAGE,
   INTERRUPTED_MESSAGE,
@@ -569,6 +571,7 @@ async function work(
       completeRetry(original, id),
     ]).then(() => undefined).catch((e) => console.error("WORK_BOOKKEEPING", e instanceof Error ? e.message.slice(0, 40) : "ERR"));
     await bookkeeping;
+    setFinalReaction(update, pickReaction({ tool, prompt, ok: true }));
   } catch (e) {
     const reason = e instanceof Error ? e.message : "ERROR";
     console.error("WORK", reason);
@@ -579,6 +582,7 @@ async function work(
         chat,
         "⚠️ پاسخ آماده شد ولی ارسال کامل نبود؛ می‌تونی از خروجی MD کمک بگیری.",
       );
+      setFinalReaction(update, REACTION_ERROR);
       return;
     }
     await refund(update);
@@ -598,6 +602,7 @@ async function work(
     // One message: the precise reason plus the retry keyboard.
     await save(id, { keyboard_page: "retry" });
     await send(chat, failMessage(reason, s) + "\n\n🔄 اگه خواستی از دکمه پایین «تلاش مجدد» رو بزن.", "retry", id);
+    setFinalReaction(update, REACTION_ERROR);
   }
 }
 
