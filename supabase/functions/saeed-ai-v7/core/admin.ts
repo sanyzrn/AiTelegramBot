@@ -6,6 +6,9 @@ import { clearCapabilityCache } from "../../_shared/capabilities.ts";
 import { userAiContext } from "../../_shared/user-ai.ts";
 import { decodeTimings, type StageTimings } from "../../_shared/latency.ts";
 import { faDigits } from "../../_shared/format.ts";
+import { startOfLocalDay } from "../../_shared/timezone.ts";
+import { aggregateHealth, healthReportLines } from "../../_shared/error-monitor.ts";
+import { usagePolicy, usageSnapshot } from "../../_shared/usage.ts";
 import { send } from "./transport.ts";
 
 export type Pref = { telegram_user_id: number; tone: string; answer_length: string; language: string; pending_tool: string; keyboard_page: string };
@@ -83,7 +86,7 @@ export async function stats(id: number, chat: number) {
   const since = new Date(Date.now() - 86400000).toISOString(),
     { data, error } = await db
       .from("saeed_ai_metrics")
-      .select("status,input_tokens,output_tokens,telegram_user_id,error_code")
+      .select("status,input_tokens,output_tokens,telegram_user_id,error_code,provider,model,created_at")
       .gte("created_at", since)
       .limit(5000);
   if (error) throw Error("STATS");
@@ -111,9 +114,25 @@ export async function stats(id: number, chat: number) {
   const latencyLine = timings.length
     ? `⏱ میانگین زمان پاسخ: ${sec(avg((t) => t.total))} ثانیه (مدل ${sec(avg((t) => t.model))} · تشخیص نیت ${sec(avg((t) => t.classify))} · بقیه ${sec(avg((t) => Math.max(0, t.total - t.model - t.classify)))} · ${faDigits(timings.length)} نمونه)\n`
     : "";
+  const healthLine = healthReportLines(aggregateHealth(a));
+  const policy = usagePolicy();
+  const dayStart = Date.parse(startOfLocalDay(day, "Asia/Tehran").toISOString());
+  const todayByUser = new Map<number, typeof a>();
+  for (const x of a) {
+    const t = Date.parse(String(x.created_at || ""));
+    if (!Number.isFinite(t) || t < dayStart) continue;
+    const list = todayByUser.get(x.telegram_user_id) || [];
+    list.push(x);
+    todayByUser.set(x.telegram_user_id, list);
+  }
+  const usageLines = (usage || []).slice(0, 20).map((x) => {
+    const snap = usageSnapshot(todayByUser.get(x.telegram_user_id) || []);
+    return `👤 ${x.telegram_user_id}: ${faDigits(x.used)} پیام · ${faDigits(snap.tokens.toLocaleString("en-US"))} توکن · $${snap.costUsd.toFixed(3)} تخمینی${snap.ratio >= 0.8 ? " ⚠️" : ""}`;
+  }).join("\n") || "هنوز آماری نداریم.";
+  const capsLine = `🛡 سقف روزانه هر کاربر با کلید مدیر: ${policy.tokenLimit > 0 ? faDigits(policy.tokenLimit.toLocaleString("en-US")) + " توکن" : "نامحدود"}${policy.costLimitUsd > 0 ? " · $" + policy.costLimitUsd.toFixed(2) + " تخمینی" : ""} (API شخصی و مدیر معاف)\n`;
   await send(
     chat,
-    `📈 گزارش مدیر | ۲۴ ساعت اخیر\n📨 درخواست‌های ثبت‌شده: ${a.length}\n✅ موفق: ${a.filter((x) => x.status === "success").length}\n⚠️ ناموفق: ${a.filter((x) => x.status === "failed").length}\n${latencyLine}🔢 توکن ورودی ثبت‌شده: ${a.reduce((s, x) => s + (x.input_tokens || 0), 0)}\n🔢 توکن خروجی ثبت‌شده: ${a.reduce((s, x) => s + (x.output_tokens || 0), 0)}\n\n📊 مصرف امروز:\n${(usage || []).map((x) => "👤 " + x.telegram_user_id + ": " + x.used).join("\n") || "هنوز آماری نداریم."}\n\n⚠️ فقط درخواست‌هایی که آمارشان ثبت شده در این گزارش‌اند.`,
+    `📈 گزارش مدیر | ۲۴ ساعت اخیر\n📨 درخواست‌های ثبت‌شده: ${a.length}\n✅ موفق: ${a.filter((x) => x.status === "success").length}\n⚠️ ناموفق: ${a.filter((x) => x.status === "failed").length}\n⛔ متوقف با سقف مصرف: ${a.filter((x) => x.status === "unavailable").length}\n${latencyLine}${healthLine}\n${capsLine}🔢 توکن ورودی ثبت‌شده: ${a.reduce((s, x) => s + (x.input_tokens || 0), 0)}\n🔢 توکن خروجی ثبت‌شده: ${a.reduce((s, x) => s + (x.output_tokens || 0), 0)}\n\n📊 مصرف امروز:\n${usageLines}\n\n⚠️ فقط درخواست‌هایی که آمارشان ثبت شده در این گزارش‌اند.`,
     "admin",
     id,
   );

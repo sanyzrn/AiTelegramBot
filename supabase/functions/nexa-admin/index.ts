@@ -8,6 +8,8 @@ import { createAdminSession, verifyAdminSession, verifyTelegramLogin } from "../
 import { isProvider } from "../_shared/bot-config.ts";
 import { normalizeBaseUrl, isValidCustomModel } from "../_shared/openai-compat.ts";
 import { validatePersonalApiKey } from "../_shared/user-ai.ts";
+import { aggregateHealth } from "../_shared/error-monitor.ts";
+import { estimateCostUsd, usagePolicy } from "../_shared/usage.ts";
 
 const TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN") || "";
 const ACCESS = readAccessEnv(Deno.env);
@@ -62,7 +64,7 @@ async function overview() {
     db.from("telegram_bot_user_access").select("telegram_user_id,enabled,daily_limit,updated_at").order("updated_at",{ascending:false}).limit(1000),
     db.from("telegram_bot_user_api").select("telegram_user_id,provider,base_url,model,enabled,updated_at").order("updated_at",{ascending:false}).limit(1000),
     db.from("telegram_bot_daily_usage").select("telegram_user_id,used").eq("usage_day",day).limit(1000),
-    db.from("saeed_ai_metrics").select("telegram_user_id,status,input_tokens,output_tokens,provider").gte("created_at",since).limit(5000),
+    db.from("saeed_ai_metrics").select("telegram_user_id,status,input_tokens,output_tokens,provider,model,error_code,created_at").gte("created_at",since).limit(5000),
     db.from("telegram_bot_config").select("setting_key,setting_value").limit(50),
     db.from("telegram_bot_preferences").select("telegram_user_id").limit(1000),
     db.from("nexa_admin_api_keys").select("id,provider,label,model,base_url,enabled,is_active,created_at,updated_at").order("created_at",{ascending:true}).limit(500),
@@ -75,13 +77,13 @@ async function overview() {
     id: string; enabled: boolean | null; limit: number | null;
     provider: string | null; model: string | null; base_url: string | null;
     key_enabled: boolean; used: number; requests: number;
-    tokens: number; last_change: string | null; admin: boolean; legacy: boolean;
+    tokens: number; cost_usd: number; last_change: string | null; admin: boolean; legacy: boolean;
   }>();
   function get(idRaw: unknown) {
     const id = String(idRaw);
     if (!users.has(id)) users.set(id, {
       id, enabled: null, limit: null, provider: null, model: null, base_url: null,
-      key_enabled: false, used: 0, requests: 0, tokens: 0, last_change: null,
+      key_enabled: false, used: 0, requests: 0, tokens: 0, cost_usd: 0, last_change: null,
       admin: id === ACCESS.adminId, legacy: ACCESS.legacy.includes(id),
     });
     return users.get(id)!;
@@ -99,15 +101,22 @@ async function overview() {
     u.key_enabled=r.enabled; u.last_change=r.updated_at;
   }
   for(const r of usage.data || []) get(r.telegram_user_id).used=r.used;
-  let success=0, failed=0, tokens=0;
+  let success=0, failed=0, unavailable=0, tokens=0, totalCost=0;
   for(const r of metrics.data || []) {
     const u=get(r.telegram_user_id);
     u.requests++;
-    const n=Number(r.input_tokens||0)+Number(r.output_tokens||0);
+    const inputTokens=Number(r.input_tokens||0), outputTokens=Number(r.output_tokens||0);
+    const n=inputTokens+outputTokens;
     u.tokens+=n; tokens+=n;
+    const cost=estimateCostUsd(String(r.provider||"openrouter"), String(r.model||""), inputTokens, outputTokens);
+    u.cost_usd=Math.round((u.cost_usd+cost)*1e6)/1e6;
+    totalCost+=cost;
     if(r.status==="success") success++;
     if(r.status==="failed") failed++;
+    if(r.status==="unavailable") unavailable++;
   }
+  const health=aggregateHealth(metrics.data || []);
+  const policy=usagePolicy();
   return {
     users:[...users.values()].sort((a,b)=>b.used-a.used || a.id.localeCompare(b.id)),
     settings: {
@@ -119,13 +128,19 @@ async function overview() {
       daily_limit: Number(settings.daily_limit || 40),
       chat_search: settings.chat_search === "on",
     },
+    usage_limits: {
+      token_limit: policy.tokenLimit,
+      cost_limit_usd: policy.costLimitUsd,
+      prices: policy.prices,
+    },
+    health,
     providers: {
       gemini: !!Deno.env.get("GEMINI_API_KEY"),
       openrouter: !!Deno.env.get("OPENROUTER_API_KEY"),
       custom: !!Deno.env.get("CUSTOM_API_KEY"),
     },
     credentials: pool.data || [],
-    totals:{users:users.size,requests:(metrics.data||[]).length,success,failed,tokens},
+    totals:{users:users.size,requests:(metrics.data||[]).length,success,failed,unavailable,tokens,cost_usd:Math.round(totalCost*1e6)/1e6},
     day,
     truncated: users.size >= 1000 || (metrics.data || []).length >= 5000,
   };

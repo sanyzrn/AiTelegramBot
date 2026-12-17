@@ -27,7 +27,7 @@ import { failMessage as aiFailMessage, type AiErrorContext } from "../../_shared
 import { resolveCapabilities, modalityErrorCode, type Modality } from "../../_shared/capabilities.ts";
 import { parseReceiptJson, proposeReceipt, RECEIPT_PROMPT } from "../../_shared/receipt.ts";
 import { sendVoice, synthesize } from "../../_shared/tts.ts";
-import { TOKEN, TTS_MODEL, admin, db } from "./state.ts";
+import { ADMIN, TOKEN, TTS_MODEL, admin, db } from "./state.ts";
 import { documentSend, pref, save, userCfg, type Pref } from "./admin.ts";
 import type { BotConfig } from "../../_shared/bot-config.ts";
 import type { UserAiContext } from "../../_shared/user-ai.ts";
@@ -50,6 +50,14 @@ import {
   releaseInterrupted,
 } from "../../_shared/recovery.ts";
 import { saveTasks, scheduleRealTimer, setReminder } from "./life.ts";
+import { maybeAlertAdminFailure } from "../../_shared/error-monitor.ts";
+import {
+  checkUsage,
+  claimUsageWarning,
+  usageLimitMessage,
+  usageWarningMessage,
+  type UsageSnapshot,
+} from "../../_shared/usage.ts";
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void };
 
 export async function reserve(id: number, update: number) {
@@ -178,6 +186,14 @@ export async function startWork(
     await send(chat, blocked);
     return;
   }
+  // Cost guard: personal-key users and the admin are unlimited. The DB read
+  // starts before the chat-row insert and resolves beside the quota RPC.
+  const guard = !userAi.personal && !admin(id)
+    ? checkUsage(db, id).catch((usageError) => {
+      console.error("USAGE_CHECK", String(usageError).slice(0, 80));
+      return null;
+    })
+    : Promise.resolve(null);
   const { data: row, error } = await db
     .from("telegram_chat_messages")
     .insert({
@@ -195,9 +211,9 @@ export async function startWork(
     .single();
   if (error?.code === "23505") return recoverDuplicate(chat, id, update);
   if (error || !row?.id) throw Error("INSERT");
-  let q;
+  let q, usageGuard: UsageSnapshot | null = null;
   try {
-    q = await reserve(id, update);
+    [q, usageGuard] = await Promise.all([reserve(id, update), guard]);
   } catch (e) {
     await db.from("telegram_chat_messages").delete().eq("id", row.id);
     throw e;
@@ -209,6 +225,13 @@ export async function startWork(
     // A quota event without a chat row means an earlier attempt already
     // consumed this update; saying nothing would leave the user waiting.
     else await send(chat, ALREADY_HANDLED_MESSAGE);
+    return;
+  }
+  if (usageGuard && !usageGuard.allowed) {
+    await db.from("telegram_chat_messages").delete().eq("id", row.id);
+    await refund(update);
+    await metric(update, id, s, "unavailable", {}, "USAGE_LIMIT");
+    await send(chat, usageLimitMessage(usageGuard));
     return;
   }
   const source = {
@@ -251,7 +274,7 @@ export async function startWork(
   // request still runs, but the missing safety net must be visible.
   if (retryError) console.error("RETRY_ROW", retryError.code);
   EdgeRuntime.waitUntil(
-    watchReply(db, update, id, () => work(m, row.id, p, s, aiKeys, tool, prompt, med, document, original, update, startedAt))
+    watchReply(db, update, id, () => work(m, row.id, p, s, aiKeys, tool, prompt, med, document, original, update, startedAt, usageGuard))
       .catch(() => console.error("WORK_REPLY_UNDELIVERED")),
   );
 }
@@ -290,6 +313,7 @@ async function work(
   original: number,
   update: number,
   startedAt: number,
+  usageGuard: UsageSnapshot | null = null,
 ) {
   const id = m.from.id,
     chat = m.chat.id;
@@ -597,6 +621,11 @@ async function work(
       completeRetry(original, id),
     ]).then(() => undefined).catch((e) => console.error("WORK_BOOKKEEPING", e instanceof Error ? e.message.slice(0, 40) : "ERR"));
     await bookkeeping;
+    if (usageGuard?.warning && claimUsageWarning(id, usageGuard.day)) {
+      try {
+        await send(chat, usageWarningMessage(usageGuard));
+      } catch { /* warning is best-effort */ }
+    }
     setFinalReaction(update, pickReaction({ tool, prompt, ok: true }));
   } catch (e) {
     const reason = e instanceof Error ? e.message : "ERROR";
@@ -622,6 +651,12 @@ async function work(
     // One message: the precise reason plus the retry keyboard.
     await save(id, { keyboard_page: "retry" });
     await send(chat, failMessage(reason, s) + "\n\n" + RETRY_NOTE, "retry", id);
+    await maybeAlertAdminFailure(db, {
+      provider: s.provider,
+      model: s[s.provider],
+      reason,
+      notify: (text) => send(Number(ADMIN), text),
+    });
     setFinalReaction(update, REACTION_ERROR);
   }
 }
@@ -686,10 +721,20 @@ export async function speak(id: number, chat: number, update: number, repliedTex
     return send(chat, failMessage("TTS_PROVIDER", s));
   }
   if (!(await charge(id, chat, update))) return;
+  const guard = await checkUsage(db, id, { personal: userAi.personal, admin: admin(id) }).catch((usageError) => {
+    console.error("USAGE_CHECK", String(usageError).slice(0, 80));
+    return null;
+  });
+  if (guard && !guard.allowed) {
+    if (Number.isSafeInteger(update) && update > 0) await refund(update);
+    return send(chat, usageLimitMessage(guard));
+  }
   try {
     tg("sendChatAction", { chat_id: chat, action: "record_voice" }).catch(() => {});
     const { mp3, seconds } = await synthesize(text, geminiKey, { model: TTS_MODEL || undefined });
     await sendVoice(TOKEN, chat, mp3, seconds);
+    if (guard?.warning && claimUsageWarning(id, guard.day))
+      await send(chat, usageWarningMessage(guard)).catch(() => {});
   } catch (e) {
     const reason = e instanceof Error ? e.message : "TTS";
     console.error("SPEAK", reason);

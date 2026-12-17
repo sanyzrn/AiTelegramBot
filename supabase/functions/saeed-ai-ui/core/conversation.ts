@@ -1,6 +1,6 @@
 /** Nexa saeed-ai-ui conversation module: fast-path chat and online search in the gateway. */
 import { forward, send, tg } from "./transport.ts";
-import { admin, db } from "./state.ts";
+import { ACCESS, admin, db } from "./state.ts";
 import { userConfig } from "./config.ts";
 import { groundedSearch } from "./search.ts";
 import { deliver } from "./output.ts";
@@ -21,6 +21,13 @@ import { createStreamDraft, canFinalizeSingle, type StreamDraft } from "../../_s
 import { encodeTimings } from "../../_shared/latency.ts";
 import { react, pickReaction, REACTION_ERROR } from "../../_shared/reactions.ts";
 import { ALREADY_HANDLED_MESSAGE, INTERRUPTED_PLAIN_MESSAGE, classifyAttempt } from "../../_shared/recovery.ts";
+import { maybeAlertAdminFailure } from "../../_shared/error-monitor.ts";
+import {
+  checkUsage,
+  claimUsageWarning,
+  usageLimitMessage,
+  usageWarningMessage,
+} from "../../_shared/usage.ts";
 
 type PrefFields = { tone: string; answer_length: string; language: string; pending_tool: string };
 type UserAi = Awaited<ReturnType<typeof userConfig>>;
@@ -116,13 +123,20 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
       // None of these depends on another: run them together instead of adding
       // four database round trips in front of the model call.
       tg("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
-      const [quotaRes, chatCtx] = await Promise.all([
+      const [quotaRes, chatCtx, guard] = await Promise.all([
         db.rpc("saeed_ai_reserve_daily", {
           p_user_id: id,
           p_update_id: update,
           p_is_admin: admin(id),
         }),
         loadChatContext(db, id, chatId, row.id, prompt, replied),
+        // Personal-key users and the admin are exempt, like the message quota.
+        !aiContext.personal && !admin(id)
+          ? checkUsage(db, id).catch((usageError) => {
+            console.error("USAGE_CHECK", String(usageError).slice(0, 80));
+            return null;
+          })
+          : Promise.resolve(null),
       ]);
       const { history, memories, timeZone, query } = chatCtx;
       const q = quotaRes.data,
@@ -138,6 +152,26 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
         // A quota event without a chat row means an earlier attempt already
         // consumed this update; saying nothing would leave the user waiting.
         else await send(chatId, ALREADY_HANDLED_MESSAGE);
+        return;
+      }
+      if (guard && !guard.allowed) {
+        await db.from("telegram_chat_messages").delete().eq("id", row.id);
+        const { error: refundErr } = await db.rpc("saeed_ai_refund_daily", { p_update_id: update });
+        if (refundErr) console.error("REFUND", refundErr.code);
+        await db.from("saeed_ai_metrics").upsert(
+          {
+            telegram_update_id: update,
+            telegram_user_id: id,
+            provider: s.provider,
+            model: s[s.provider],
+            status: "unavailable",
+            error_code: "USAGE_LIMIT",
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "telegram_update_id" },
+        );
+        await send(chatId, usageLimitMessage(guard));
+        await react(tg, chatId, m.message_id, REACTION_ERROR);
         return;
       }
       reserved = true;
@@ -241,6 +275,11 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
         // Bookkeeping must never turn a delivered answer into an error reply.
         console.error("BOOKKEEPING", e instanceof Error ? e.message.slice(0, 40) : "ERR");
       }
+      if (guard?.warning && claimUsageWarning(id, guard.day)) {
+        try {
+          await send(chatId, usageWarningMessage(guard));
+        } catch { /* warning is best-effort */ }
+      }
       await react(tg, chatId, m.message_id, pickReaction({
         tool: pref.pending_tool === "web" ? "web" : "chat",
         prompt,
@@ -290,6 +329,12 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
       }
       await saveFailedRetry(db, m, update, update, pref.pending_tool === "web" ? "web" : "chat");
       await send(chatId, chatErrorMessage(reason, s), "retry", id);
+      await maybeAlertAdminFailure(db, {
+        provider: usedProvider,
+        model: usedModel,
+        reason,
+        notify: (text) => send(Number(ACCESS.adminId), text),
+      });
       await react(tg, chatId, m.message_id, REACTION_ERROR);
     }
   });

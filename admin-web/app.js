@@ -119,6 +119,27 @@
         ? (count ? fa(count)+" کلید ذخیره‌شده" : "Secrets سرور") : "بدون کلید");
       row.append(box, stat); dest.append(row);
     }
+    const health = $("healthSummary");
+    if (health) {
+      health.replaceChildren();
+      const h = d.health || {};
+      const line = (title, detail, badge, good) => {
+        const row = element("div", "provider-line");
+        const box = element("div");
+        box.append(element("strong", "", title), element("span", "", " · " + detail));
+        row.append(box, element("span", "mini-status" + (good ? " good" : ""), badge));
+        health.append(row);
+      };
+      line("کل ۲۴ ساعت", fa(h.attempted || 0) + " درخواست", "خطا " + fa(h.errorRate || 0) + "٪", !(h.failed));
+      for (const m of (h.byModel || []).slice(0, 6)) {
+        line(m.provider + " · " + m.model,
+          fa(m.failed) + " خطا · تایم‌اوت " + fa(m.timeouts) + (m.unavailable ? " · سقف مصرف " + fa(m.unavailable) : ""),
+          m.failed ? "نرخ خطا " + fa(m.errorRate) + "٪" : "سالم", !m.failed);
+      }
+      if (!(h.byModel || []).length) health.append(element("div", "small-muted", "هنوز درخواستی ثبت نشده."));
+      const lim = d.usage_limits;
+      if (lim) health.append(element("div", "small-muted", "سقف روزانه هر کاربر: " + (lim.token_limit > 0 ? fa(lim.token_limit) + " توکن" : "نامحدود") + (lim.cost_limit_usd > 0 ? " · $" + lim.cost_limit_usd + " تخمینی" : "")));
+    }
     const recent = $("recentUsers"); recent.replaceChildren();
     for (const u of d.users.slice(0, 5)) {
       const row = element("div", "recent-row");
