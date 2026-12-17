@@ -726,7 +726,10 @@ export async function speak(id: number, chat: number, update: number, repliedTex
     return null;
   });
   if (guard && !guard.allowed) {
-    if (Number.isSafeInteger(update) && update > 0) await refund(update);
+    if (Number.isSafeInteger(update) && update > 0) {
+      await refund(update);
+      await metric(update, id, s, "unavailable", {}, "USAGE_LIMIT");
+    }
     return send(chat, usageLimitMessage(guard));
   }
   try {

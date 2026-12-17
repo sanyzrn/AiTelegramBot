@@ -183,18 +183,27 @@
       provider.append(element("span", "pill " + (u.key_enabled ? "byok" : ""),
         u.provider ? (u.provider + (u.key_enabled ? " · شخصی" : " · غیرفعال")) : "کلید بات"));
       const used = element("td", "", fa(u.used));
+      const tokens = Number(u.tokens || 0), cost = Number(u.cost_usd || 0);
+      const lim = state.data.usage_limits || {};
+      const ratio = Math.max(
+        lim.token_limit > 0 ? tokens / lim.token_limit : 0,
+        lim.cost_limit_usd > 0 ? cost / lim.cost_limit_usd : 0,
+      );
+      const usageCell = element("td", "", tokens || cost
+        ? fa(tokens) + " توکن · $" + cost.toFixed(3) + (ratio >= 0.8 ? " ⚠️" : "")
+        : "—");
       const limit = element("td", "", u.key_enabled && u.enabled !== false ? "نامحدود (شخصی)" : u.limit == null ? "پیش‌فرض" : u.limit === 0 ? "نامحدود" : fa(u.limit));
       const action = element("td");
       const button = element("button", "edit-link", "مدیریت ←");
       button.type = "button";
       button.addEventListener("click", () => editUser(u));
       action.append(button);
-      tr.append(idCell,status,provider,used,limit,action);
+      tr.append(idCell,status,provider,used,usageCell,limit,action);
       body.append(tr);
     }
     if (users.length === 0) {
       const tr=element("tr"), td=element("td", "", "کاربری پیدا نشد.");
-      td.colSpan=6; tr.append(td); body.append(tr);
+      td.colSpan=7; tr.append(td); body.append(tr);
     }
     $("tableFoot").textContent = fa(users.length) + " کاربر نمایش داده شده است.";
   }

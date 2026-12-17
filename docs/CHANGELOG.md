@@ -5,6 +5,11 @@
 
 # Nexa · Telegram bot
 
+## v10.12.1 review fixes
+
+- **Consistent usage cap metric.** The voice-out path (`speak`, «بخونش») now records an `unavailable / USAGE_LIMIT` metric when the daily cap blocks it and refunds the quota, matching gateway chat and processor requests.
+- **Per-user consumption in the dashboard.** The users table now shows each user's 24-hour tokens and estimated cost, with a ⚠️ at ≥80% of the daily cap.
+
 ## v10.12.0 error monitoring, cost guard and a Persian quality baseline
 
 - **Error and timeout monitoring per provider/model (no schema change).** `_shared/error-monitor.ts` aggregates the existing `saeed_ai_metrics` rows into overall and per provider/model error rates, timeout rates and top error codes. The admin report (`📈 آمار و خطاها`) now prints failures, timeouts, capped requests (`unavailable`) and the worst models. When the active provider/model has at least 3 failures with a ≥50% error rate, or 2 timeouts, in 15 minutes, the admin gets one alert (10-minute cooldown per provider/model). Alerts are best effort and never block the user's reply.
