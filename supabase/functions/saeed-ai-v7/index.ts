@@ -10,7 +10,8 @@ import { calculateExact } from "../_shared/calculator.ts";
 import { parseTimerRequest, normalizeTimerDigits } from "../_shared/timer.ts";
 import { equal, hook, send, tg } from "./core/transport.ts";
 import { ACCESS, WEBAPP_URL, admin, db, ready, reply } from "./core/state.ts";
-import { adminInput, exportAll, exportMd, pref, save, stats, userCfg } from "./core/admin.ts";
+import { adminInput, exportAll, exportMd, pref, save, stats, userCfg, type Pref } from "./core/admin.ts";
+import type { UserAiContext } from "../_shared/user-ai.ts";
 import { charge, retry, speak, startWork } from "./core/work.ts";
 import { chooseVoice, handleVoiceReply, voiceAction } from "./core/voice.ts";
 import { MENU, TOOLS, keyboard, navigate, rows, show } from "./core/ui.ts";
@@ -76,12 +77,12 @@ async function callbacks(c: NonNullable<TgUpdate["callback_query"]>, update: num
  * the file): «این هزینه رو ثبت کن» → receipt, «متنش رو بنویس» → OCR,
  * «ترجمه کن» → translate … An explicitly chosen compatible tool still wins.
  */
-async function mediaMessage(m: TgMessage, update: number, pending: string) {
+async function mediaMessage(m: TgMessage, update: number, p: Pref) {
   const d = doc(m), med = media(m);
   if (m.document && !d && med?.type !== "pdf")
     return send(m.chat.id, "📎 فعلاً عکس، PDF، DOCX، XLSX، MD، TXT و CSV رو می‌خونم. 😁");
   const kind = m.photo ? "photo" : med?.type === "pdf" ? "pdf" : "office";
-  return startWork(m, update, mediaTool(kind, m.caption || "", pending), (m.caption || "").trim(), null);
+  return startWork(m, update, mediaTool(kind, m.caption || "", p.pending_tool), (m.caption || "").trim(), null, { p });
 }
 
 async function message(original: TgMessage, update: number) {
@@ -90,12 +91,16 @@ async function message(original: TgMessage, update: number) {
     chat = m.chat.id,
     text = (m.text || "").trim(),
     p = await pref(id);
+  // Resolve the per-user AI context at most once per update: the intent
+  // classifier, reminder/task parsing and work execution all share it.
+  let cachedAi: UserAiContext | undefined;
+  const getAi = async () => (cachedAi ??= await userCfg(id));
   if (await handleVoiceReply(m, update)) return;
   // A text reply to a photo or file works on that file, with the text as its caption.
   const replied = m.reply_to_message;
   if (text && !text.startsWith("/") && !SPEAK.test(text) && (replied?.photo?.length || replied?.document))
     m = { ...m, text: "", caption: text, photo: replied.photo || null, document: replied.document || null, reply_to_message: null };
-  if (m.photo || m.document) return mediaMessage(m, update, p.pending_tool);
+  if (m.photo || m.document) return mediaMessage(m, update, p);
   if (/^\/help(?:@\w+)?$/.test(text)) {
     await save(id, { pending_tool: "chat" });
     return show(id, chat, "guide");
@@ -170,7 +175,7 @@ async function message(original: TgMessage, update: number) {
     "😂 جوک": "joke",
     "🔥 روست": "roast",
   } as Record<string, string>)[text];
-  if (funTap) return startWork(m, update, funTap, "", null);
+  if (funTap) return startWork(m, update, funTap, "", null, { p });
   if (await navigate(id, chat, text, p)) return;
   // Persian-digit input is the norm here; «انجام شد ۳» must work like «انجام شد 3».
   const doneM = /^انجام\s*شد\s*([۰-۹\d]{1,2})$/u.exec(text);
@@ -180,12 +185,12 @@ async function message(original: TgMessage, update: number) {
     if (timer) return scheduleRealTimer(id, chat, timer, update);
     if (/(?:تایمر|زمان[‌\s-]*سنج|timer)/iu.test(text)) return send(chat, "⏰ مدت تایمر رو واضح بگو؛ مثلاً «تایمر ۷ دقیقه بذار». تایمرِ بدون مدت ثبت نمی‌کنم.");
     if (!(await charge(id, chat, update))) return;
-    return setReminder(id, chat, text, update);
+    return setReminder(id, chat, text, update, await getAi());
   }
   if (p.pending_tool === "tasks" && text) {
     if (await handleLifeMessage(life(m.from), id, chat, text, update)) return;
     if (!(await charge(id, chat, update))) return;
-    return saveTasks(id, chat, text, update);
+    return saveTasks(id, chat, text, update, await getAi());
   }
   // «💸 ثبت خرج» pending mode: every line is an expense, no category word needed.
   // Reports and other life commands still work (handleLifeMessage runs first).
@@ -206,7 +211,7 @@ async function message(original: TgMessage, update: number) {
   if (exact) return send(chat, exact);
   // Reply-translate shortcut: «ترجمه» on any replied text.
   if (REPLY_TRANSLATE.test(text) && (m.reply_to_message?.text || m.reply_to_message?.caption))
-    return startWork(m, update, "translate", "این متن را ترجمه کن.", null);
+    return startWork(m, update, "translate", "این متن را ترجمه کن.", null, { p });
   // A gateway-selected intent is validated against this local allowlist.
   const safeTools = new Set(["remind", "tasks", "web", "repo", "summarize", "translate", "rewrite", "calc", "email", "ideas", "expenses", "shopping", "briefing", "receipt", "joke", "story", "horoscope", "trivia", "roast"]);
   const requestText = (m.caption || text).trim();
@@ -215,7 +220,7 @@ async function message(original: TgMessage, update: number) {
     ? m.saeed_auto_tool && safeTools.has(m.saeed_auto_tool)
       ? m.saeed_auto_tool
       : await (async () => {
-          const userAi = await userCfg(id);
+          const userAi = await getAi();
           return selectToolIntent(requestText, userAi.config, userAi.keys);
         })()
     : "chat";
@@ -223,11 +228,11 @@ async function message(original: TgMessage, update: number) {
     const timer = parseTimerRequest(requestText);
     if (timer) return scheduleRealTimer(id, chat, timer, update);
     if (!(await charge(id, chat, update))) return;
-    return setReminder(id, chat, requestText, update);
+    return setReminder(id, chat, requestText, update, await getAi());
   }
   if (inferred === "tasks") {
     if (!(await charge(id, chat, update))) return;
-    return saveTasks(id, chat, requestText, update);
+    return saveTasks(id, chat, requestText, update, await getAi());
   }
   // «رسید رو ثبت کن» without a photo: remember the intent, the next photo is the receipt.
   if (inferred === "receipt" || (inferred === "expenses" && ASKS_FOR_RECEIPT.test(requestText))) {
@@ -236,7 +241,7 @@ async function message(original: TgMessage, update: number) {
   }
   // Fun tools straight from text: «یه جوک بگو», «فال امروزم چیه», «یه معما بپرس» …
   if (["joke", "story", "horoscope", "trivia", "roast"].includes(inferred))
-    return startWork(m, update, inferred, requestText, null);
+    return startWork(m, update, inferred, requestText, null, { p });
   if (["expenses", "shopping", "briefing"].includes(inferred)) {
     if (await handleLifeMessage(life(m.from), id, chat, requestText, update)) return;
     if (inferred === "expenses") {
@@ -250,12 +255,12 @@ async function message(original: TgMessage, update: number) {
   }
   // Exact arithmetic already ran above; anything else (word problems, units,
   // formulas) goes to the model's step-by-step calculator instead of a refusal.
-  if (inferred === "calc") return startWork(m, update, "calc", requestText, null);
+  if (inferred === "calc") return startWork(m, update, "calc", requestText, null, { p });
   if (inferred === "repo") {
     const link = requestText.match(/https:\/\/github\.com\/[\w-]+\/[\w.-]+(?:\.git)?\/?/i);
-    if (link) return startWork(m, update, "repo", link[0], null);
+    if (link) return startWork(m, update, "repo", link[0], null, { p });
   }
-  if (m.voice || m.audio) return chooseVoice(m, update);
+  if (m.voice || m.audio) return chooseVoice(m, update, p);
   const input = (m.caption || text).trim(),
     isRepo = /^https:\/\/github\.com\/[\w-]+\/[\w.-]+(?:\.git)?\/?$/.test(
       input,
@@ -275,7 +280,7 @@ async function message(original: TgMessage, update: number) {
     return send(chat, "💻 لینک اصلی مخزن عمومی GitHub رو بفرست.");
   if (!input)
     return send(chat, "😊 پیام یا فایل موردنظر رو بفرست.");
-  await startWork(m, update, tool, input, null);
+  await startWork(m, update, tool, input, null, { p, userAi: cachedAi });
 }
 
 Deno.serve(async (req) => {

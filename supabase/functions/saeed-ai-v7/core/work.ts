@@ -21,6 +21,7 @@ import { sendVoice, synthesize } from "../../_shared/tts.ts";
 import { TOKEN, TTS_MODEL, admin, db } from "./state.ts";
 import { documentSend, pref, save, userCfg, type Pref } from "./admin.ts";
 import type { BotConfig } from "../../_shared/bot-config.ts";
+import type { UserAiContext } from "../../_shared/user-ai.ts";
 import type { TgMessage } from "../../_shared/telegram.ts";
 import { base64, doc, file, media, parseDoc, repo, type Doc, type Media } from "./media.ts";
 import { deliver, send, sendSpoiler, tg } from "./transport.ts";
@@ -116,12 +117,24 @@ async function rejectUnsupported(s: BotConfig, med: Media | null, document: Doc 
   return failMessage(Error(modalityErrorCode(need)), s);
 }
 
-export async function startWork(m: TgMessage, update: number, tool: string, prompt: string, override: Media | null = null) {
+export async function startWork(
+  m: TgMessage,
+  update: number,
+  tool: string,
+  prompt: string,
+  override: Media | null = null,
+  preloaded: { p?: Pref; userAi?: UserAiContext } = {},
+) {
   const id = m.from.id,
     chat = m.chat.id,
     original = update;
   // Independent reads: resolve the AI context and preferences together.
-  const [userAi, p] = await Promise.all([userCfg(id), pref(id)]);
+  // Callers that already hold them (the router's intent check, a menu choice)
+  // pass them in so the processor does not query the same rows twice.
+  const [userAi, p] = await Promise.all([
+    preloaded.userAi ? Promise.resolve(preloaded.userAi) : userCfg(id),
+    preloaded.p ? Promise.resolve(preloaded.p) : pref(id),
+  ]);
   const s = userAi.config,
     aiKeys = userAi.keys,
     kind = m.voice || m.audio ? "voice" : m.photo ? "photo" : "text",
@@ -251,10 +264,9 @@ async function work(
   let answered = false,
     bookkeeping: Promise<void> = Promise.resolve();
   try {
-    // A transient typing-indicator failure must never fail the whole request.
-    try {
-      await tg("sendChatAction", { chat_id: chat, action: "typing" });
-    } catch {}
+    // A transient typing-indicator failure must never fail the whole request,
+    // and its round trip must not delay the model call.
+    tg("sendChatAction", { chat_id: chat, action: "typing" }).catch(() => {});
     let input = prompt || "محتوا را بررسی کن.",
       audit = null;
     if (tool === "repo") {
@@ -608,9 +620,7 @@ export async function speak(id: number, chat: number, update: number, repliedTex
   }
   if (!(await charge(id, chat, update))) return;
   try {
-    try {
-      await tg("sendChatAction", { chat_id: chat, action: "record_voice" });
-    } catch {}
+    tg("sendChatAction", { chat_id: chat, action: "record_voice" }).catch(() => {});
     const { mp3, seconds } = await synthesize(text, geminiKey, { model: TTS_MODEL || undefined });
     await sendVoice(TOKEN, chat, mp3, seconds);
   } catch (e) {

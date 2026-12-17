@@ -5,6 +5,11 @@
 
 # Nexa · Telegram bot
 
+## v10.8.1 fewer processor lookups, opt-in chat search
+
+- **No duplicate processor lookups.** The router resolves the per-user AI context (provider, model and keys) at most once per update and passes it, together with the preferences it already read, into reminder/task parsing and the work runner instead of fetching the same rows again. Menu pages other than «ابزارها» use the 30-second cached bot config instead of a per-user credential RPC, so opening menus no longer waits on extra database round trips. Typing and voice-processing indicators no longer block the start of the work on a Telegram round trip.
+- **Google Search in ordinary Gemini chat is now opt-in.** It was on for every Gemini chat reply even though explicit live-fact questions already route to the «🌐 آنلاین» tool with sources; it stays off unless the admin turns on «🔎 جست‌وجوی چت». Ordinary replies use the lighter configured chat model again, which cuts latency and grounding cost. The admin panel and admin API show the same off-by-default state.
+
 ## v10.8.0 faster replies, sharper tone, steadier delivery
 
 - **Faster replies.** The gateway now runs its independent lookups (flood guard, admin flow, preferences) in parallel and skips the admin-flow query for non-admins. The chosen AI context and preferences are reused by the chat path instead of being fetched twice. Daily reservation, history, memories and timezone load together before the model call. In the processor, config/preferences and retry/metric writes run in parallel, and success metrics + retry bookkeeping no longer block message delivery. The extra intent-classifier call is skipped for clearly casual/personal chat («امروز حالم بده»، «به نظرت چیه») and its deadline dropped to 3.5 s.

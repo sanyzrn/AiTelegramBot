@@ -117,7 +117,7 @@ async function overview() {
       custom_model: settings.custom_model || "",
       custom_base_url: settings.custom_base_url || "",
       daily_limit: Number(settings.daily_limit || 40),
-      chat_search: settings.chat_search !== "off",
+      chat_search: settings.chat_search === "on",
     },
     providers: {
       gemini: !!Deno.env.get("GEMINI_API_KEY"),

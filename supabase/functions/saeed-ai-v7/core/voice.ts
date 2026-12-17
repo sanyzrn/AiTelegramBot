@@ -4,10 +4,10 @@ import { db } from "./state.ts";
 import { startWork } from "./work.ts";
 import { send } from "./transport.ts";
 import { show } from "./ui.ts";
-import { pref, save } from "./admin.ts";
+import { pref, save, type Pref } from "./admin.ts";
 import type { TgMessage } from "../../_shared/telegram.ts";
 
-export async function chooseVoice(m: TgMessage, update: number) {
+export async function chooseVoice(m: TgMessage, update: number, cached?: Pref) {
   const a = m.voice || m.audio;
   if (!a) return;
   const { error } = await db.from("saeed_ai_voice_pending").upsert(
@@ -25,11 +25,11 @@ export async function chooseVoice(m: TgMessage, update: number) {
   // Keep the original Telegram message ID for explicit reply transformations.
   // An explicit voice-capable tool picked from the tools keyboard wins;
   // otherwise the voice is executed automatically without a button prompt.
-  const p = await pref(m.from.id),
+  const p = cached || await pref(m.from.id),
     tool = ["transcribe", "summarize", "translate"].includes(p.pending_tool)
       ? p.pending_tool
       : "execute";
-  await startWork(m, update, tool, "", null);
+  await startWork(m, update, tool, "", null, { p });
 }
 
 export async function voiceAction(id: number, chat: number, act: string, update: number) {

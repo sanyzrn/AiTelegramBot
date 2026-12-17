@@ -80,7 +80,8 @@ test('bot config defaults, admin search switch and 30-second cache', async () =>
   const c = parseBotConfig([{ setting_key: 'chat_search', setting_value: 'off' }, { setting_key: 'model', setting_value: 'gemini-3.5-flash-lite' }]);
   assert.equal(c.chatSearch, false);
   assert.equal(c.search, 'gemini-3.5-flash', 'lite chat models never ground search');
-  assert.equal(parseBotConfig([]).chatSearch, true);
+  assert.equal(parseBotConfig([]).chatSearch, false, 'ordinary chat skips Google Search unless the admin opts in');
+  assert.equal(parseBotConfig([{ setting_key: 'chat_search', setting_value: 'on' }]).chatSearch, true);
   assert.equal(parseBotConfig([]).provider, 'openrouter', 'missing provider config defaults to OpenRouter');
   assert.equal(parseBotConfig([{ setting_key: 'provider', setting_value: 'gemini' }]).provider, 'gemini', 'explicit Gemini selection remains respected');
   assert.equal(parseBotConfig([{ setting_key: 'provider', setting_value: 'openrouter' }]).provider, 'openrouter');

@@ -29,8 +29,10 @@ async function activeCapabilityLine(s: ProviderCfg): Promise<string | null> {
 export async function show(id: number, chat: number, page: string) {
   if (ADMIN_PAGES.includes(page) && !admin(id))
     return;
+  // Only the tools page needs the user's personal provider; every other page
+  // uses the 30-second cached bot config instead of a per-user credential RPC.
   const p = await save(id, { keyboard_page: page }),
-    s = ADMIN_PAGES.includes(page) && admin(id) ? await cfg() : (await userCfg(id)).config;
+    s = page === "tools" ? (await userCfg(id)).config : await cfg();
   let body =
     {
       home: "بفرما حاجی، چی تو ذهنته؟ 😁\nهر چی می‌خوای همین‌جا بنویس، عکس یا ویس بفرست؛ خودم می‌فهمم باید چی کار کنم.",
@@ -47,7 +49,7 @@ export async function show(id: number, chat: number, page: string) {
       tasks: "✅ مدیر تسک‌ها\nکارهاتو بنویس تا به لیستت اضافه کنم؛ مثلاً «خرید نون و زنگ به مامان».",
       tasks_delete_confirm: "⚠️ تمام تسک‌های تو، حتی تسک‌های انجام‌شده، برای همیشه پاک می‌شن. مطمئنی؟ برای حذف، دکمه تأیید رو بزن؛ برای حفظ تسک‌ها انصراف بده.",
       reset: "⚠️ مطمئنی می‌خوای تاریخچه‌ی گفت‌وگومون پاک بشه؟ حافظه‌ها، تسک‌ها و خرج‌هات دست نمی‌خورن.",
-      admin: `🛡 پنل مدیریت Nexa 👑\n🔎 جست‌وجوی گوگل در چت عادی: ${s.chatSearch && s.provider === "gemini" ? "روشن" : "خاموش (فقط با Gemini فعال)"}`,
+      admin: `🛡 پنل مدیریت Nexa 👑\n🔎 جست‌وجوی گوگل در چت عادی: ${s.provider !== "gemini" ? "فقط با Gemini فعال می‌شه" : s.chatSearch ? "روشن" : "خاموش (سؤال‌های زنده با ابزار آنلاین جواب داده می‌شن)"}`,
       users: "👥 مدیریت کاربران\nبرای افزودن یا حذف شناسه عددی رو وارد می‌کنی.",
       models: `🤖 مدیریت مدل‌ها (فقط مدیر)\nفعال: ${s.provider}\nGemini: ${s.gemini}\nOpenRouter: ${s.openrouter}\nCustom: ${s.custom || "—"}`,
       quota: `📊 سقف پیش‌فرض روزانه: ${s.daily === 0 ? "نامحدود" : s.daily + " پیام"}`,

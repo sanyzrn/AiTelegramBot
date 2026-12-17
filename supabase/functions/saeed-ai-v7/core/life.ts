@@ -4,6 +4,7 @@
 import { handleLifeMessage, renderTasks } from "../../_shared/life.ts";
 import { durationLabel, type TimerRequest } from "../../_shared/timer.ts";
 import { parseJsonObject } from "../../_shared/ai.ts";
+import type { UserAiContext } from "../../_shared/user-ai.ts";
 import { failMessage } from "../../_shared/ai-errors.ts";
 import { formatLocal, localParts, offsetLabel, timeZoneLabel, userTimeZone } from "../../_shared/timezone.ts";
 import { loadMemories } from "../../_shared/life-memories.ts";
@@ -36,11 +37,12 @@ export async function scheduleRealTimer(id: number, chat: number, timer: TimerRe
     "tools", id);
 }
 
-export async function setReminder(id: number, chat: number, input: string, update: number | null = null) {
+export async function setReminder(id: number, chat: number, input: string, update: number | null = null, aiCtx?: UserAiContext) {
   // Parsing uses the ACTIVE provider (provider-first); the write below is the
   // only source of truth for what actually got saved.
-  const userAi = await userCfg(id),
-    s = userAi.config,
+  let userAi = aiCtx;
+  if (!userAi) userAi = await userCfg(id);
+  const s = userAi.config,
     aiKeys = userAi.keys;
   const tz = await userTimeZone(db, id);
   const now = new Date();
@@ -126,11 +128,12 @@ export async function setReminder(id: number, chat: number, input: string, updat
   );
 }
 
-export async function saveTasks(id: number, chat: number, input: string, update: number | null = null) {
+export async function saveTasks(id: number, chat: number, input: string, update: number | null = null, aiCtx?: UserAiContext) {
   // Extraction runs on the ACTIVE provider; tasks are only appended after a
   // successful database write, and the rendered list is the confirmation.
-  const userAi = await userCfg(id),
-    s = userAi.config,
+  let userAi = aiCtx;
+  if (!userAi) userAi = await userCfg(id);
+  const s = userAi.config,
     aiKeys = userAi.keys;
   let r;
   try {

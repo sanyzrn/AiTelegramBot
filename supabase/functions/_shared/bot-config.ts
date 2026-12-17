@@ -13,9 +13,10 @@ export type BotConfig = {
   customBaseUrl: string;
   search: string;
   daily: number;
-  /** Google Search grounding for ordinary chat; admin-switchable, on by default.
-   *  Only effective while Gemini is the active provider (OpenRouter answers
-   *  live questions through the «آنلاین» tool's web plugin instead). */
+  /** Google Search grounding for ordinary chat; admin-switchable, off by
+   *  default. Explicit live-fact questions already route to the «آنلاین» tool
+   *  with sources; grounding every ordinary message adds latency and cost.
+   *  Only effective while Gemini is the active provider. */
   chatSearch: boolean;
 };
 
@@ -54,7 +55,7 @@ export function parseBotConfig(
     customBaseUrl: x.get("custom_base_url") || "",
     search: pickSearchModel(x.get("search_model") || x.get("model")),
     daily: Number.isFinite(daily) ? daily : 40,
-    chatSearch: x.get("chat_search") !== "off",
+    chatSearch: x.get("chat_search") === "on",
   };
 }
 
