@@ -317,6 +317,8 @@ Deno.serve(async (req) => {
       v10_shared_shopping: true,
       v10_voice_out: true,
       v10_timezones: true,
+      v10_9_stage_timings: true,
+      v10_9_progressive_replies: true,
     });
   // Diagnostics are privileged: they require the same secret as Telegram updates.
   if (req.method === "GET" && url.searchParams.has("selftest")) {

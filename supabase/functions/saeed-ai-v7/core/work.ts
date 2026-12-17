@@ -28,6 +28,8 @@ import { deliver, send, sendSpoiler, tg } from "./transport.ts";
 import { ai } from "./model.ts";
 import { clearReplyWatch, watchReply } from "../../_shared/reply-watchdog.ts";
 import { stripMarkdown } from "../../_shared/format.ts";
+import { createStreamDraft, canFinalizeSingle, type StreamDraft } from "../../_shared/stream-draft.ts";
+import { encodeTimings } from "../../_shared/latency.ts";
 import {
   ALREADY_HANDLED_MESSAGE,
   INTERRUPTED_MESSAGE,
@@ -71,7 +73,24 @@ export async function charge(id: number, chat: number, update: number) {
   return true;
 }
 
-async function metric(update: number, id: number, s: BotConfig, status: string, usage: { input?: number | null; output?: number | null } = {}, reason = "", modelOverride = "", providerOverride = "") {
+async function metric(
+  update: number,
+  id: number,
+  s: BotConfig,
+  status: string,
+  usage: { input?: number | null; output?: number | null } = {},
+  reason = "",
+  modelOverride = "",
+  providerOverride = "",
+  timing?: { modelMs?: number; totalMs?: number },
+) {
+  // Success rows carry compact stage timings in the free text column; failure
+  // rows keep their real error code (see _shared/latency.ts).
+  const code = status === "success" && timing
+    ? encodeTimings({ model: timing.modelMs || 0, total: timing.totalMs || 0 })
+    : reason
+    ? String(reason).slice(0, 35)
+    : null;
   const { error } = await db.from("saeed_ai_metrics").upsert(
     {
       telegram_update_id: update,
@@ -81,7 +100,7 @@ async function metric(update: number, id: number, s: BotConfig, status: string, 
       status,
       input_tokens: usage.input ?? null,
       output_tokens: usage.output ?? null,
-      error_code: reason ? String(reason).slice(0, 35) : null,
+      error_code: code,
       updated_at: new Date().toISOString(),
     },
     { onConflict: "telegram_update_id" },
@@ -125,6 +144,7 @@ export async function startWork(
   override: Media | null = null,
   preloaded: { p?: Pref; userAi?: UserAiContext } = {},
 ) {
+  const startedAt = Date.now();
   const id = m.from.id,
     chat = m.chat.id,
     original = update;
@@ -220,7 +240,7 @@ export async function startWork(
   // request still runs, but the missing safety net must be visible.
   if (retryError) console.error("RETRY_ROW", retryError.code);
   EdgeRuntime.waitUntil(
-    watchReply(db, update, id, () => work(m, row.id, p, s, aiKeys, tool, prompt, med, document, original, update))
+    watchReply(db, update, id, () => work(m, row.id, p, s, aiKeys, tool, prompt, med, document, original, update, startedAt))
       .catch(() => console.error("WORK_REPLY_UNDELIVERED")),
   );
 }
@@ -258,10 +278,12 @@ async function work(
   document: Doc | null,
   original: number,
   update: number,
+  startedAt: number,
 ) {
   const id = m.from.id,
     chat = m.chat.id;
   let answered = false,
+    draft: StreamDraft | null = null,
     bookkeeping: Promise<void> = Promise.resolve();
   try {
     // A transient typing-indicator failure must never fail the whole request,
@@ -469,15 +491,24 @@ async function work(
     // classified the intent. The search follows the ACTIVE provider: Gemini
     // grounds with google_search, OpenRouter uses its web plugin. Regular
     // Gemini chat can also ground live answers (admin-switchable).
-    const result = tool === "web"
-      ? await groundedSearch(input, system, s, aiKeys)
-      : await ai(
-        s,
-        aiKeys,
-        appendUserTurn(history, parts), system, {
-          search: tool === "chat" && !med && !document && s.chatSearch && s.provider === "gemini",
-          retry: true,
-        });
+    if (tool === "chat" && !med && !document) draft = createStreamDraft(tg, chat);
+    const modelStart = Date.now();
+    let modelMs = 0;
+    let result: Awaited<ReturnType<typeof groundedSearch>>;
+    try {
+      result = tool === "web"
+        ? await groundedSearch(input, system, s, aiKeys)
+        : await ai(
+          s,
+          aiKeys,
+          appendUserTurn(history, parts), system, {
+            search: tool === "chat" && !med && !document && s.chatSearch && s.provider === "gemini",
+            retry: true,
+            ...(draft ? { onDelta: (full: string) => draft?.push(full) } : {}),
+          });
+    } finally {
+      modelMs = Date.now() - modelStart;
+    }
     if (tool === "execute" && med?.type === "audio" &&
         /(?:تایمر|یادآور|ریمایندر).{0,70}(?:تنظیم شد|ثبت شد|فعال شد|ساخته شد)/iu.test(result.text || ""))
       result.text = "⚠️ این اقدام واقعاً ثبت نشده؛ برای تنظیم تایمر یا یادآور، درخواست زمان‌دار و واضح بفرست.";
@@ -493,12 +524,6 @@ async function work(
     answered = true;
     if (tool !== "chat")
       await save(id, { pending_tool: "chat", keyboard_page: "tools" });
-    // Metrics and retry bookkeeping run beside delivery so they never delay
-    // the visible answer.
-    bookkeeping = Promise.all([
-      metric(update, id, s, "success", result.usage, "", result.model, result.provider),
-      completeRetry(original, id),
-    ]).then(() => undefined).catch((e) => console.error("WORK_BOOKKEEPING", e instanceof Error ? e.message.slice(0, 40) : "ERR"));
     if (audit) {
       await documentSend(
         chat,
@@ -515,22 +540,39 @@ async function work(
       const sp = result.text.split(/پاسخ:/);
       await sendSpoiler(chat, sp[0].trim(), sp.slice(1).join("").trim());
     } else {
-      try {
-        await deliver(chat, result.text, tool, prompt);
-      } catch (deliveryError) {
-        // The answer is already saved: a formatting failure must never hide it.
+      let shownByDraft = false;
+      if (draft && canFinalizeSingle(result.text, tool, prompt)) {
+        shownByDraft = await draft.finalize(result.text);
+      }
+      if (!shownByDraft) {
+        await draft?.discard();
         try {
-          await send(chat, stripMarkdown(result.text));
-        } catch {
-          throw deliveryError;
+          await deliver(chat, result.text, tool, prompt);
+        } catch (deliveryError) {
+          // The answer is already saved: a formatting failure must never hide it.
+          try {
+            await send(chat, stripMarkdown(result.text));
+          } catch {
+            throw deliveryError;
+          }
         }
       }
       // No redundant "done" message or menu after an actionable voice response.
     }
+    // Bookkeeping runs after delivery so metrics include the full reply time
+    // and never delay the visible answer.
+    bookkeeping = Promise.all([
+      metric(update, id, s, "success", result.usage, "", result.model, result.provider, {
+        modelMs,
+        totalMs: Date.now() - startedAt,
+      }),
+      completeRetry(original, id),
+    ]).then(() => undefined).catch((e) => console.error("WORK_BOOKKEEPING", e instanceof Error ? e.message.slice(0, 40) : "ERR"));
     await bookkeeping;
   } catch (e) {
     const reason = e instanceof Error ? e.message : "ERROR";
     console.error("WORK", reason);
+    await draft?.discard();
     if (answered) {
       await bookkeeping;
       await send(

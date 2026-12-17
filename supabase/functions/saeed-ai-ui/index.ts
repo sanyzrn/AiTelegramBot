@@ -280,6 +280,8 @@ Deno.serve(async (req) => {
       v10_rate_limit: true,
       v10_shared_engine: true,
       v10_life_routing: true,
+      v10_9_stage_timings: true,
+      v10_9_progressive_replies: true,
     });
   const secretOk = async () => ready() && equal(req.headers.get("X-Telegram-Bot-Api-Secret-Token") || "", await hook());
   // Diagnostics and webhook setup are privileged: only a caller that already
@@ -350,6 +352,7 @@ Deno.serve(async (req) => {
   } catch {
     return out({ error: "Bad update" }, 400);
   }
+  const startedAt = Date.now();
   const c = update.callback_query,
     m = update.message,
     user = c?.from || m?.from,
@@ -429,12 +432,22 @@ Deno.serve(async (req) => {
         // Every processor-side pending_tool must be forwarded, otherwise the
         // tools keyboard promises an action the gateway silently downgrades to chat.
         if (forwardsPendingTool(p?.pending_tool)) return await forward(update);
+        // Typing feedback starts before the classifier instead of after it.
+        tg("sendChatAction", { chat_id: chat.id, action: "typing" }).catch(() => {});
         // The menu is a shortcut, not a prerequisite for using a tool.
         const userAi = await userConfig(user.id);
+        let classifyMs = 0;
         const inferred = (p?.pending_tool === "chat" || !p?.pending_tool)
-          ? await selectToolIntent(text, userAi.config, userAi.keys)
+          ? await (async () => {
+              const started = Date.now();
+              try {
+                return await selectToolIntent(text, userAi.config, userAi.keys);
+              } finally {
+                classifyMs = Date.now() - started;
+              }
+            })()
           : "chat";
-        const preloaded = { pref: p || undefined, ai: userAi };
+        const preloaded = { pref: p || undefined, ai: userAi, timings: { started: startedAt, classify: classifyMs } };
         if (inferred === "web") return await reply(m, update.update_id, "web", preloaded);
         if (inferred !== "chat")
           return await forward({ ...update, message: { ...m, saeed_auto_tool: inferred } });

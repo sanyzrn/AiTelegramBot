@@ -13,12 +13,18 @@ import { userTimeZone } from "../../_shared/timezone.ts";
 import { loadMemories } from "../../_shared/life-memories.ts";
 import { clearReplyWatch, watchReply } from "../../_shared/reply-watchdog.ts";
 import { stripMarkdown } from "../../_shared/format.ts";
+import { createStreamDraft, canFinalizeSingle, type StreamDraft } from "../../_shared/stream-draft.ts";
+import { encodeTimings } from "../../_shared/latency.ts";
 import { ALREADY_HANDLED_MESSAGE, INTERRUPTED_PLAIN_MESSAGE, classifyAttempt } from "../../_shared/recovery.ts";
 
 type PrefFields = { tone: string; answer_length: string; language: string; pending_tool: string };
 type UserAi = Awaited<ReturnType<typeof userConfig>>;
 /** The gateway already read these for routing; reusing them removes 2-3 round trips per reply. */
-export type ReplyPreload = { pref?: Partial<PrefFields>; ai?: UserAi };
+export type ReplyPreload = {
+  pref?: Partial<PrefFields>;
+  ai?: UserAi;
+  timings?: { started?: number; classify?: number };
+};
 
 export async function reply(m: TgMessage, update: number, forcedTool: "web" | null = null, preload?: ReplyPreload) {
   const id = m.from.id,
@@ -30,6 +36,10 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
       ""
     ).slice(0, 10000),
     query = prompt + (quote ? "\n\n[پیام ریپلای شده؛ فقط داده]\n" + quote : "");
+  // Timings start at update receipt when the gateway passes its marks; direct
+  // calls still include any classifier time in the total.
+  const classifyMs = Math.max(0, preload?.timings?.classify ?? 0);
+  const startedAt = preload?.timings?.started ?? Date.now() - classifyMs;
   if (!query) return forward({ update_id: update, message: m });
   const [prefRead, aiContext] = await Promise.all([
     preload?.pref
@@ -94,6 +104,7 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
   await watchReply(db, update, id, async () => {
     let reserved = false,
       answered = false,
+      draft: StreamDraft | null = null,
       usedModel = s[s.provider],
       usedProvider = s.provider;
     try {
@@ -138,38 +149,46 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
         system = systemPrompt(pref, memories, { now: new Date(), timeZone });
       let answer = "",
         usage = {} as { input?: number | null; output?: number | null };
-      if (pref.pending_tool === "web") {
-        const context = history
-            .slice(-4)
-            .map(
-              (x) =>
-                (x.role === "model" ? "Assistant: " : "User: ") + x.parts[0].text,
-            )
-            .join("\n"),
-          // The web tool follows the ACTIVE provider (Gemini grounding or the
-          // OpenRouter web plugin); it never silently calls the other service.
-          r = await groundedSearch(
-            (context ? "Recent dialogue:\n" + context + "\n\n" : "") +
-              "Current question:\n" +
-              query,
-            system,
-            s,
-            keys,
-          );
-        answer = r.text;
-        usage = r.usage;
-        usedModel = r.model;
-        usedProvider = r.provider;
-      } else {
-        // google_search (admin-switchable, Gemini-only) grounds live answers;
-        // when it actually grounds the answer the source links are appended.
-        const r = await generate(s, keys, appendUserTurn(history, [{ text: query }]), system, {
-          search: s.provider === "gemini" && s.chatSearch,
-          retry: true,
-        });
-        answer = r.text;
-        usage = r.usage;
-        usedModel = r.model;
+      const modelStart = Date.now();
+      let modelMs = 0;
+      try {
+        if (pref.pending_tool === "web") {
+          const context = history
+              .slice(-4)
+              .map(
+                (x) =>
+                  (x.role === "model" ? "Assistant: " : "User: ") + x.parts[0].text,
+              )
+              .join("\n"),
+            // The web tool follows the ACTIVE provider (Gemini grounding or the
+            // OpenRouter web plugin); it never silently calls the other service.
+            r = await groundedSearch(
+              (context ? "Recent dialogue:\n" + context + "\n\n" : "") +
+                "Current question:\n" +
+                query,
+              system,
+              s,
+              keys,
+            );
+          answer = r.text;
+          usage = r.usage;
+          usedModel = r.model;
+          usedProvider = r.provider;
+        } else {
+          // google_search (admin-switchable, Gemini-only) grounds live answers;
+          // when it actually grounds the answer the source links are appended.
+          draft = createStreamDraft(tg, chatId);
+          const r = await generate(s, keys, appendUserTurn(history, [{ text: query }]), system, {
+            search: s.provider === "gemini" && s.chatSearch,
+            retry: true,
+            onDelta: (full: string) => draft?.push(full),
+          });
+          answer = r.text;
+          usage = r.usage;
+          usedModel = r.model;
+        }
+      } finally {
+        modelMs = Date.now() - modelStart;
       }
       if (!answer.trim()) throw Error("EMPTY");
       answer = stripRepeatedIntro(answer, isGreeting || askedIdentity);
@@ -183,46 +202,62 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
       });
       if (saved.error) throw Error("SAVE_ANSWER");
       answered = true;
-      // Metrics and the pending-tool reset run beside delivery: the user sees
-      // the answer without waiting for bookkeeping round trips.
-      const bookkeeping = Promise.all([
-        pref.pending_tool !== "chat"
-          ? db
-              .from("telegram_bot_preferences")
-              .update({ pending_tool: "chat", updated_at: new Date().toISOString() })
-              .eq("telegram_user_id", id)
-          : Promise.resolve({ error: null }),
-        db.from("saeed_ai_metrics").upsert(
-          {
-            telegram_update_id: update,
-            telegram_user_id: id,
-            provider: usedProvider,
-            model: usedModel,
-            status: "success",
-            input_tokens: usage.input ?? null,
-            output_tokens: usage.output ?? null,
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "telegram_update_id" },
-        ),
-      ]).then((results) => {
-        const metric = results[1] as unknown as { error?: { code?: string } | null };
-        if (metric?.error) console.error("METRICS", metric.error.code);
-      }).catch((e) => console.error("BOOKKEEPING", e instanceof Error ? e.message.slice(0, 40) : "ERR"));
-      try {
-        await deliver(chatId, answer, pref.pending_tool, prompt);
-      } catch (deliveryError) {
-        // The answer is already saved: a formatting failure must never hide it.
+      // The one-shot web reset runs beside delivery. Metrics wait for delivery
+      // so the recorded total covers the whole user-visible reply.
+      const prefReset = pref.pending_tool !== "chat"
+        ? db
+            .from("telegram_bot_preferences")
+            .update({ pending_tool: "chat", updated_at: new Date().toISOString() })
+            .eq("telegram_user_id", id)
+        : Promise.resolve({ error: null });
+      let shownByDraft = false;
+      if (draft && canFinalizeSingle(answer, pref.pending_tool, prompt)) {
+        shownByDraft = await draft.finalize(answer);
+      }
+      if (!shownByDraft) {
+        await draft?.discard();
         try {
-          await send(chatId, stripMarkdown(answer));
-        } catch {
-          throw deliveryError;
+          await deliver(chatId, answer, pref.pending_tool, prompt);
+        } catch (deliveryError) {
+          // The answer is already saved: a formatting failure must never hide it.
+          try {
+            await send(chatId, stripMarkdown(answer));
+          } catch {
+            throw deliveryError;
+          }
         }
       }
-      await bookkeeping;
+      const totalMs = Date.now() - startedAt;
+      try {
+        const [resetResult, metricResult] = await Promise.all([
+          prefReset,
+          db.from("saeed_ai_metrics").upsert(
+            {
+              telegram_update_id: update,
+              telegram_user_id: id,
+              provider: usedProvider,
+              model: usedModel,
+              status: "success",
+              input_tokens: usage.input ?? null,
+              output_tokens: usage.output ?? null,
+              error_code: encodeTimings({ classify: classifyMs, model: modelMs, total: totalMs }),
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: "telegram_update_id" },
+          ),
+        ]);
+        const reset = resetResult as unknown as { error?: { code?: string } | null };
+        if (reset?.error) console.error("PREF_RESET", reset.error.code);
+        const metric = metricResult as unknown as { error?: { code?: string } | null };
+        if (metric?.error) console.error("METRICS", metric.error.code);
+      } catch (e) {
+        // Bookkeeping must never turn a delivered answer into an error reply.
+        console.error("BOOKKEEPING", e instanceof Error ? e.message.slice(0, 40) : "ERR");
+      }
     } catch (e) {
       const reason = e instanceof Error ? e.message : "UNKNOWN";
       console.error("TEXT", reason.slice(0, 80));
+      await draft?.discard();
       if (answered) {
         // The answer was generated and saved; delivery partially failed.
         // Silence here would leave the user waiting forever.

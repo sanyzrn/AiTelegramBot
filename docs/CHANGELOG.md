@@ -5,6 +5,12 @@
 
 # Nexa · Telegram bot
 
+## v10.9.0 stage timings, faster intent routing and streaming replies
+
+- **Stage timings in the admin report.** Every successful reply records its total time, model time and intent-classifier time in a compact value in the existing metrics row (no schema change). «📈 آمار و خطاها» now shows average total reply time, average model time, average classifier time and the rest (pre-flight + delivery).
+- **Faster intent routing.** The optional classifier deadline dropped from 3.5 s to 2 s, explanation/how-to questions skip it, and fewer everyday words trigger it. The typing indicator now appears before the classifier runs instead of after it.
+- **Progressive replies.** Plain text chat answers (gateway and processor, Gemini/OpenRouter/custom) stream into one Telegram message that edits in place at most about once a second and is finalized with the same rich Markdown formatting. Code-block, summary and search answers use the regular delivery, and if streaming cannot start the reliable non-streaming request runs automatically.
+
 ## v10.8.1 fewer processor lookups, opt-in chat search
 
 - **No duplicate processor lookups.** The router resolves the per-user AI context (provider, model and keys) at most once per update and passes it, together with the preferences it already read, into reminder/task parsing and the work runner instead of fetching the same rows again. Menu pages other than «ابزارها» use the 30-second cached bot config instead of a per-user credential RPC, so opening menus no longer waits on extra database round trips. Typing and voice-processing indicators no longer block the start of the work on a Telegram round trip.

@@ -4,6 +4,8 @@ import { ADMIN, CK, GK, RK, TOKEN, admin, db } from "./state.ts";
 import { clearBotConfigCache, readBotConfig } from "../../_shared/bot-config.ts";
 import { clearCapabilityCache } from "../../_shared/capabilities.ts";
 import { userAiContext } from "../../_shared/user-ai.ts";
+import { decodeTimings, type StageTimings } from "../../_shared/latency.ts";
+import { faDigits } from "../../_shared/format.ts";
 import { send } from "./transport.ts";
 
 export type Pref = { telegram_user_id: number; tone: string; answer_length: string; language: string; pending_tool: string; keyboard_page: string };
@@ -96,9 +98,22 @@ export async function stats(id: number, chat: number) {
       .from("telegram_bot_daily_usage")
       .select("telegram_user_id,used")
       .eq("usage_day", day);
+  // Successful rows store stage timings in error_code (see _shared/latency.ts).
+  const timings: StageTimings[] = [];
+  for (const x of a) {
+    if (x.status !== "success") continue;
+    const t = decodeTimings(x.error_code);
+    if (t) timings.push(t);
+  }
+  const avg = (pick: (t: StageTimings) => number) =>
+    timings.length ? Math.round(timings.reduce((sum, t) => sum + pick(t), 0) / timings.length) : 0;
+  const sec = (ms: number) => faDigits((ms / 1000).toFixed(1));
+  const latencyLine = timings.length
+    ? `⏱ میانگین زمان پاسخ: ${sec(avg((t) => t.total))} ثانیه (مدل ${sec(avg((t) => t.model))} · تشخیص نیت ${sec(avg((t) => t.classify))} · بقیه ${sec(avg((t) => Math.max(0, t.total - t.model - t.classify)))} · ${faDigits(timings.length)} نمونه)\n`
+    : "";
   await send(
     chat,
-    `📈 گزارش مدیر | ۲۴ ساعت اخیر\n📨 درخواست‌های ثبت‌شده: ${a.length}\n✅ موفق: ${a.filter((x) => x.status === "success").length}\n⚠️ ناموفق: ${a.filter((x) => x.status === "failed").length}\n🔢 توکن ورودی ثبت‌شده: ${a.reduce((s, x) => s + (x.input_tokens || 0), 0)}\n🔢 توکن خروجی ثبت‌شده: ${a.reduce((s, x) => s + (x.output_tokens || 0), 0)}\n\n📊 مصرف امروز:\n${(usage || []).map((x) => "👤 " + x.telegram_user_id + ": " + x.used).join("\n") || "هنوز آماری نداریم."}\n\n⚠️ فقط درخواست‌هایی که آمارشان ثبت شده در این گزارش‌اند.`,
+    `📈 گزارش مدیر | ۲۴ ساعت اخیر\n📨 درخواست‌های ثبت‌شده: ${a.length}\n✅ موفق: ${a.filter((x) => x.status === "success").length}\n⚠️ ناموفق: ${a.filter((x) => x.status === "failed").length}\n${latencyLine}🔢 توکن ورودی ثبت‌شده: ${a.reduce((s, x) => s + (x.input_tokens || 0), 0)}\n🔢 توکن خروجی ثبت‌شده: ${a.reduce((s, x) => s + (x.output_tokens || 0), 0)}\n\n📊 مصرف امروز:\n${(usage || []).map((x) => "👤 " + x.telegram_user_id + ": " + x.used).join("\n") || "هنوز آماری نداریم."}\n\n⚠️ فقط درخواست‌هایی که آمارشان ثبت شده در این گزارش‌اند.`,
     "admin",
     id,
   );

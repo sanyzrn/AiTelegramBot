@@ -13,9 +13,9 @@ import type { Fetcher } from "./telegram.ts";
 const names = ["chat", "remind", "tasks", "web", "repo", "summarize", "translate", "rewrite", "calc", "email", "ideas", "expenses", "shopping", "briefing", "receipt", "joke", "story", "horoscope", "trivia", "roast"] as const;
 const allowed = new Set<string>(names);
 // Only phrases that plausibly name a tool trigger the extra classification call.
-const hint = /(?:یاد(?:م|ت|آور)|ریم[ای]ندر|فردا|ساعت|دقیقه|امروز|هفته|خبر|قیمت|نرخ|جست|سرچ|آنلاین|بگرد|گوگل|گیت|ریپو|مخزن|خلاصه|ترجمه|بازنویسی|محاسبه|حساب\s*کن|ایمیل|تسک|وظیفه|کارام|کارها|ایده|خرج|هزینه|ناهار|بنزین|خرید|صبح.نامه|شهر\s*من|شهرم|شهر\s*صبح.نامه|آب\s*و\s*هوا|هوا|طلا|سکه|دلار|یورو|بورس|مسکن|بیت|نتیجه|امتیاز|برنده|رئیس|چه\s*کسی|remind|tomorrow|search|latest|news|price|weather|today|current|who\s+(?:won|is)|github|summari[sz]e|translate|rewrite|calculate|email|task|expense|shopping|briefing|\/city|رسید|فاکتور|جوک|داستان|قصه|فال|طالع|معما|چیستان|روست)/iu;
+const hint = /(?:یاد(?:م|ت|آور)|ریم[ای]ندر|فردا|ساعت|امروز|خبر|قیمت|نرخ|جست|سرچ|آنلاین|بگرد|گوگل|گیت|ریپو|خلاصه|ترجمه|بازنویسی|محاسبه|ایمیل|تسک|وظیفه|ایده|خرج|هزینه|صبح.نامه|شهر\s*من|شهرم|شهر\s*صبح.نامه|آب\s*و\s*هوا|طلا|سکه|دلار|یورو|بورس|مسکن|بیت|نتیجه|امتیاز|برنده|رئیس|چه\s*کسی|remind|tomorrow|search|latest|news|price|weather|today|current|who\s+(?:won|is)|github|summari[sz]e|translate|rewrite|calculate|email|task|expense|shopping|briefing|\/city|رسید|فاکتور|جوک|داستان|قصه|فال|طالع|معما|چیستان|روست)/iu;
 /** One shared deadline for both attempts: classification must never stall a reply. */
-export const CLASSIFY_DEADLINE_MS = 3500;
+export const CLASSIFY_DEADLINE_MS = 2000;
 export const needsClassifier = (input: string) => hint.test(input);
 
 /** Clearly personal or opinion chat that names no tool: skip the extra model call. */
@@ -91,7 +91,9 @@ export async function selectToolIntent(
   fetcher: Fetcher = fetch,
 ): Promise<ToolIntent> {
   const direct = inferToolIntent(input);
-  if (direct !== "chat" || !hint.test(input) || isCasualChat(input)) return direct;
+  // Explanations and how-to questions never need an extra classifier call.
+  const howTo = /(?:چطور|چگونه|آموزش|مثال|how\s+to)/iu.test(input);
+  if (direct !== "chat" || howTo || !hint.test(input) || isCasualChat(input)) return direct;
   const isGemini = cfg.provider === "gemini";
   const isCustom = cfg.provider === "custom";
   const key = (isGemini ? keys.gemini : isCustom ? keys.custom : keys.openrouter) || "";

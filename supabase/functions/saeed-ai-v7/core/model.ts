@@ -8,7 +8,7 @@ export function ai(
   keys: AiKeys,
   contents: Content[],
   system: string,
-  opts: { search?: boolean; maxTokens?: number; retry?: boolean } = {},
+  opts: { search?: boolean; maxTokens?: number; retry?: boolean; onDelta?: (full: string) => void } = {},
 ) {
   return generate(s, keys, contents, system, opts);
 }
