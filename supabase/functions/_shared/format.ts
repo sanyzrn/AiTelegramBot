@@ -5,6 +5,30 @@ export const escapeHtml = (s: string) =>
 
 const escapeAttr = (s: string) => escapeHtml(s).replace(/"/g, "&quot;");
 
+/** Telegram has no tables: turn GitHub-style pipe tables into bold header + bullets. */
+function flattenTables(text: string): string {
+  const isRow = (s: string) => /^\s*\|.*\|\s*$/.test(s);
+  const isSeparator = (s: string) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/.test(s);
+  const cells = (line: string) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+  const source = text.split("\n"), out: string[] = [];
+  for (let i = 0; i < source.length; i++) {
+    if (!isRow(source[i])) { out.push(source[i]); continue; }
+    const block: string[] = [];
+    while (i < source.length && isRow(source[i])) block.push(source[i++]);
+    i--;
+    const rows = block.filter((l) => !isSeparator(l));
+    if (!rows.length) continue;
+    const header = cells(rows[0]);
+    if (header.some(Boolean)) out.push("**" + header.join(" — ") + "**");
+    for (const row of rows.slice(1)) {
+      const col = cells(row).filter(Boolean);
+      if (col.length) out.push("• " + col.join(" · "));
+    }
+    out.push("");
+  }
+  return out.join("\n");
+}
+
 /**
  * Converts the Markdown subset models emit (headings, bold, italic, strike,
  * inline code, https links, bullets) to Telegram's HTML subset. Everything
@@ -13,7 +37,7 @@ const escapeAttr = (s: string) => escapeHtml(s).replace(/"/g, "&quot;");
 export function markdownToTelegramHtml(markdown: string): string {
   const tokens: string[] = [];
   const hold = (html: string) => `\u0000${tokens.push(html) - 1}\u0000`;
-  const lines = String(markdown).replace(/\r\n?/g, "\n").split("\n");
+  const lines = flattenTables(String(markdown).replace(/\r\n?/g, "\n")).split("\n");
   const out = lines.map((raw) => {
     let line = raw;
     let heading = false;
@@ -51,6 +75,7 @@ export function stripMarkdown(markdown: string): string {
     .replace(/__([^\n]+?)__/g, "$1")
     .replace(/~~([^\n]+?)~~/g, "$1")
     .replace(/`([^`\n]+)`/g, "$1")
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?؛،:]|$)/g, "$1$2")
     .replace(/^(\s*)[-*+]\s+(?=\S)/gm, "$1• ");
 }
 

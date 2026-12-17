@@ -74,22 +74,27 @@ const text2 = (v: unknown): string | null => {
 };
 
 async function summary(db: Db, id: number, now: Date): Promise<Record<string, unknown>> {
-  const { data: pref, error: prefError } = await db.from("saeed_ai_briefing_preferences")
-    .select("enabled,send_hour,timezone,city,city_label,weekly_enabled,voice").eq("telegram_user_id", id).maybeSingle();
-  if (prefError) throw Error("WEBAPP_READ");
-  const tz = safeTimeZone(pref?.timezone);
   const since = new Date(now.getTime() - 30 * 86400000).toISOString();
-  const { data: member, error: memberError } = await db.from("saeed_ai_shopping_members").select("owner_user_id").eq("member_user_id", id).maybeSingle();
-  if (memberError) throw Error("WEBAPP_READ");
-  const owner = member?.owner_user_id ? Number(member.owner_user_id) : id;
-  const [tasks, reminders, expenses, shopping, shopMembers, memories, watchers] = await Promise.all([
+  // First wave: everything that only needs the user id (and the shared-list
+  // membership), so the dashboard loads in two parallel batches instead of three.
+  const [prefRes, memberRes, tasks, reminders, expenses, memories, watchers] = await Promise.all([
+    db.from("saeed_ai_briefing_preferences")
+      .select("enabled,send_hour,timezone,city,city_label,weekly_enabled,voice").eq("telegram_user_id", id).maybeSingle(),
+    db.from("saeed_ai_shopping_members").select("owner_user_id").eq("member_user_id", id).maybeSingle(),
     db.from("saeed_ai_tasks").select("id,task,done").eq("telegram_user_id", id).order("id", { ascending: false }).limit(50),
     db.from("saeed_ai_reminders").select("id,note,remind_at,repeat_rule").eq("telegram_user_id", id).eq("sent", false).eq("canceled", false).order("remind_at").limit(20),
     db.from("saeed_ai_expenses").select("id,description,amount_toman,created_at").eq("telegram_user_id", id).gte("created_at", since).order("created_at", { ascending: false }).limit(1000),
-    db.from("saeed_ai_shopping").select("id,item,done").eq("telegram_user_id", owner).order("done", { ascending: true }).order("id", { ascending: false }).limit(40),
-    db.from("saeed_ai_shopping_members").select("member_name").eq("owner_user_id", owner).limit(20),
     db.from("saeed_ai_memories").select("id,fact").eq("telegram_user_id", id).order("id").limit(30),
     db.from("saeed_ai_watchers").select("id,kind,note,recurring").eq("telegram_user_id", id).eq("active", true).order("id").limit(10),
+  ]);
+  if (prefRes.error || memberRes.error) throw Error("WEBAPP_READ");
+  const pref = prefRes.data;
+  const tz = safeTimeZone(pref?.timezone);
+  const owner = memberRes.data?.owner_user_id ? Number(memberRes.data.owner_user_id) : id;
+  // Second wave: the shared shopping list needs the resolved owner.
+  const [shopping, shopMembers] = await Promise.all([
+    db.from("saeed_ai_shopping").select("id,item,done").eq("telegram_user_id", owner).order("done", { ascending: true }).order("id", { ascending: false }).limit(40),
+    db.from("saeed_ai_shopping_members").select("member_name").eq("owner_user_id", owner).limit(20),
   ]);
   if (tasks.error || reminders.error || expenses.error || shopping.error || shopMembers.error || memories.error || watchers.error) throw Error("WEBAPP_READ");
   const days: string[] = [];

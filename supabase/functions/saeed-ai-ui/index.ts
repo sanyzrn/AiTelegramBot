@@ -325,7 +325,7 @@ Deno.serve(async (req) => {
         url: BASE + "/functions/v1/saeed-ai-ui",
         secret_token: await hook(),
         allowed_updates: ["message", "callback_query"],
-        max_connections: 2,
+        max_connections: 40,
         drop_pending_updates: false,
       });
       // The Mini App dashboard is reachable from the chat menu button when configured.
@@ -392,23 +392,40 @@ Deno.serve(async (req) => {
       try {
         if (c) return await forward(update);
         if (!m) return;
-        if (!admin(user.id) && !(await withinRate(user.id, RATE_LIMIT))) {
+        const text = (m.text || "").trim();
+        const isAdmin = admin(user.id);
+        if (mustForward(m)) {
+          // Commands, media and menu buttons always reach the processor; the
+          // flood guard still runs first for non-admins.
+          if (!isAdmin && !(await withinRate(user.id, RATE_LIMIT))) {
+            await send(user.id, "🐢 یکم آروم‌تر حاجی! چند ثانیه صبر کن و دوباره بفرست. 😅");
+            return;
+          }
+          return await forward(update);
+        }
+        // Independent lookups run together instead of one after another, so the
+        // normal chat path reaches the model sooner.
+        const [rateOk, adminFlow, prefRead] = await Promise.all([
+          isAdmin ? Promise.resolve(true) : withinRate(user.id, RATE_LIMIT),
+          isAdmin
+            ? db
+                .from("telegram_bot_admin_flow")
+                .select("pending_action")
+                .eq("telegram_user_id", user.id)
+                .maybeSingle()
+            : Promise.resolve({ data: null }),
+          db
+            .from("telegram_bot_preferences")
+            .select("tone,answer_length,language,pending_tool")
+            .eq("telegram_user_id", user.id)
+            .maybeSingle(),
+        ]);
+        if (!rateOk) {
           await send(user.id, "🐢 یکم آروم‌تر حاجی! چند ثانیه صبر کن و دوباره بفرست. 😅");
           return;
         }
-        const text = (m.text || "").trim();
-        if (mustForward(m)) return await forward(update);
-        const { data: state } = await db
-          .from("telegram_bot_admin_flow")
-          .select("pending_action")
-          .eq("telegram_user_id", user.id)
-          .maybeSingle();
-        if (admin(user.id) && state?.pending_action) return await forward(update);
-        const { data: p } = await db
-          .from("telegram_bot_preferences")
-          .select("pending_tool")
-          .eq("telegram_user_id", user.id)
-          .maybeSingle();
+        if (isAdmin && adminFlow.data?.pending_action) return await forward(update);
+        const p = prefRead.data;
         // Every processor-side pending_tool must be forwarded, otherwise the
         // tools keyboard promises an action the gateway silently downgrades to chat.
         if (forwardsPendingTool(p?.pending_tool)) return await forward(update);
@@ -417,10 +434,11 @@ Deno.serve(async (req) => {
         const inferred = (p?.pending_tool === "chat" || !p?.pending_tool)
           ? await selectToolIntent(text, userAi.config, userAi.keys)
           : "chat";
-        if (inferred === "web") return await reply(m, update.update_id, "web");
+        const preloaded = { pref: p || undefined, ai: userAi };
+        if (inferred === "web") return await reply(m, update.update_id, "web", preloaded);
         if (inferred !== "chat")
           return await forward({ ...update, message: { ...m, saeed_auto_tool: inferred } });
-        return await reply(m, update.update_id);
+        return await reply(m, update.update_id, null, preloaded);
       } catch (e) {
         console.error("ROUTER", String(e).slice(0, 80));
         // Telegram already has its 200, so nothing will be resent: the user has

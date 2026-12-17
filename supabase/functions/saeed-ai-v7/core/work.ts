@@ -11,6 +11,7 @@ import { isSpokenRequest } from "../../_shared/voice-intent.ts";
 import { groundedSearch } from "../../_shared/web-search.ts";
 import { appendUserTurn, readHistory } from "../../_shared/history.ts";
 import { systemPrompt } from "../../_shared/tone.ts";
+import { userTimeZone } from "../../_shared/timezone.ts";
 import { loadMemories } from "../../_shared/life-memories.ts";
 import { parseJsonObject, type AiKeys } from "../../_shared/ai.ts";
 import { failMessage as aiFailMessage, type AiErrorContext } from "../../_shared/ai-errors.ts";
@@ -118,11 +119,11 @@ async function rejectUnsupported(s: BotConfig, med: Media | null, document: Doc 
 export async function startWork(m: TgMessage, update: number, tool: string, prompt: string, override: Media | null = null) {
   const id = m.from.id,
     chat = m.chat.id,
-    original = update,
-    userAi = await userCfg(id),
-    s = userAi.config,
+    original = update;
+  // Independent reads: resolve the AI context and preferences together.
+  const [userAi, p] = await Promise.all([userCfg(id), pref(id)]);
+  const s = userAi.config,
     aiKeys = userAi.keys,
-    p = await pref(id),
     kind = m.voice || m.audio ? "voice" : m.photo ? "photo" : "text",
     med = override || media(m),
     document = doc(m);
@@ -186,23 +187,25 @@ export async function startWork(m: TgMessage, update: number, tool: string, prom
   // Each request keeps its own retry row: deleting the user's other rows here
   // used to erase a still-retryable failure as soon as a second message arrived.
   // Expired rows are removed by the saeed-ai-v6-private-retention cron job.
-  const { error: retryError } = await db.from("saeed_ai_retry").upsert(
-    {
-      original_update_id: original,
-      telegram_user_id: id,
-      telegram_chat_id: chat,
-      source_message: source,
-      tool,
-      status: "processing",
-      last_update_id: update,
-      expires_at: new Date(Date.now() + 900000).toISOString(),
-    },
-    { onConflict: "original_update_id" },
-  );
+  const [{ error: retryError }] = await Promise.all([
+    db.from("saeed_ai_retry").upsert(
+      {
+        original_update_id: original,
+        telegram_user_id: id,
+        telegram_chat_id: chat,
+        source_message: source,
+        tool,
+        status: "processing",
+        last_update_id: update,
+        expires_at: new Date(Date.now() + 900000).toISOString(),
+      },
+      { onConflict: "original_update_id" },
+    ),
+    metric(update, id, s, "running"),
+  ]);
   // Without a retry row a later failure has nothing to recover from; the
   // request still runs, but the missing safety net must be visible.
   if (retryError) console.error("RETRY_ROW", retryError.code);
-  await metric(update, id, s, "running");
   EdgeRuntime.waitUntil(
     watchReply(db, update, id, () => work(m, row.id, p, s, aiKeys, tool, prompt, med, document, original, update))
       .catch(() => console.error("WORK_REPLY_UNDELIVERED")),
@@ -245,7 +248,8 @@ async function work(
 ) {
   const id = m.from.id,
     chat = m.chat.id;
-  let answered = false;
+  let answered = false,
+    bookkeeping: Promise<void> = Promise.resolve();
   try {
     // A transient typing-indicator failure must never fail the whole request.
     try {
@@ -443,11 +447,12 @@ async function work(
     }
     // One chat engine for gateway and processor: merged-role history (strict
     // providers reject repeated roles), the shared system prompt and memories.
-    const [history, memories] = await Promise.all([
+    const [history, memories, timeZone] = await Promise.all([
       tool === "chat" && !quoted ? readHistory(db, id, chat, row, 10) : Promise.resolve([]),
       loadMemories(db, id),
+      userTimeZone(db, id),
     ]);
-    const system = systemPrompt(p, memories);
+    const system = systemPrompt(p, memories, { now: new Date(), timeZone });
     // The «آنلاین» tool must actually search, no matter which entrypoint
     // classified the intent. The search follows the ACTIVE provider: Gemini
     // grounds with google_search, OpenRouter uses its web plugin. Regular
@@ -474,10 +479,14 @@ async function work(
     });
     if (error) throw Error("ANSWER_SAVE");
     answered = true;
-    await metric(update, id, s, "success", result.usage, "", result.model, result.provider);
-    await completeRetry(original, id);
     if (tool !== "chat")
       await save(id, { pending_tool: "chat", keyboard_page: "tools" });
+    // Metrics and retry bookkeeping run beside delivery so they never delay
+    // the visible answer.
+    bookkeeping = Promise.all([
+      metric(update, id, s, "success", result.usage, "", result.model, result.provider),
+      completeRetry(original, id),
+    ]).then(() => undefined).catch((e) => console.error("WORK_BOOKKEEPING", e instanceof Error ? e.message.slice(0, 40) : "ERR"));
     if (audit) {
       await documentSend(
         chat,
@@ -506,10 +515,12 @@ async function work(
       }
       // No redundant "done" message or menu after an actionable voice response.
     }
+    await bookkeeping;
   } catch (e) {
     const reason = e instanceof Error ? e.message : "ERROR";
     console.error("WORK", reason);
     if (answered) {
+      await bookkeeping;
       await send(
         chat,
         "⚠️ پاسخ آماده شد ولی ارسال کامل نبود؛ می‌تونی از خروجی MD کمک بگیری.",

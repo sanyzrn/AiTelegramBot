@@ -568,6 +568,20 @@
     let busy = false;
     let loadSeq = 0;
     let mutationSeq = 0;
+    // Instant paint on the next visit: the last summary of this user is shown
+    // while a fresh one loads in the background.
+    const CACHE_KEY = 'nexa-dashboard-summary-v1';
+    const readCache = () => {
+      try {
+        const raw = localStorage.getItem(CACHE_KEY);
+        const saved = raw ? JSON.parse(raw) : null;
+        const valid = saved && typeof saved === 'object' && Array.isArray(saved.tasks) && Array.isArray(saved.reminders) &&
+          Array.isArray(saved.memories) && Array.isArray(saved.watchers) && saved.shopping && Array.isArray(saved.shopping.items) &&
+          saved.expenses && Array.isArray(saved.expenses.days) && Array.isArray(saved.expenses.categories) && Array.isArray(saved.expenses.list) && saved.briefing;
+        return valid ? saved : null;
+      } catch { return null; }
+    };
+    const writeCache = (body) => { try { localStorage.setItem(CACHE_KEY, JSON.stringify(body)); } catch {} };
 
     /* ---------- icons (minimal stroke set) ---------- */
     const I = (d, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ${extra}>${d}</svg>`;
@@ -778,6 +792,7 @@
           toast(`${okText || 'تغییر ذخیره شد'} خلاصه تازه نشد؛ دکمه «به‌روزرسانی» را بزن`, false, 5600);
         } else {
           state = body;
+          writeCache(body);
           render();
           if (okText) toast(okText);
         }
@@ -789,18 +804,34 @@
         return false;
       } finally { busy = false; document.body.removeAttribute('aria-busy'); }
     }
+    /** Read-only summary fetch: one quick retry hides a transient network blip. */
+    async function callSummary() {
+      try { return await call('summary'); }
+      catch (e) {
+        const msg = String(e?.message || '');
+        if (!/اتصال برقرار نشد|پاسخ به‌موقع نرسید|سرور موقتاً/.test(msg)) throw e;
+        await new Promise((r) => setTimeout(r, 450));
+        return call('summary');
+      }
+    }
     async function load() {
       if (busy) { toast('تا تموم‌شدن ذخیره صبر کن، بعد به‌روزرسانی کن', true); return false; }
       const seq = ++loadSeq;
       const mutation = mutationSeq;
       const current = () => seq === loadSeq && mutation === mutationSeq;
+      // Show the last known state instantly on the first load, then refresh it.
+      if (!state) {
+        const cached = readCache();
+        if (cached) { state = cached; show(tab); }
+      }
       $('err').hidden = true;
-      // Refreshing keeps the current view; only the first load shows the skeleton.
+      // Refreshing keeps the current view; only an empty first load shows the skeleton.
       $('loading').hidden = !!state;
       try {
-        const body = await call('summary');
+        const body = await callSummary();
         if (!current()) return false;
         state = body;
+        writeCache(body);
         show(tab);
         $('loading').hidden = true;
         return true;

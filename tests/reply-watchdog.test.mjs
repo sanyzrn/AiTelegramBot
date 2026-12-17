@@ -73,5 +73,5 @@ test('deploy schema version points to the latest migration and that migration se
 test('the gateway awaits async routing within its error handler', () => {
   const gateway = readFileSync(new URL('../supabase/functions/saeed-ai-ui/index.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(gateway, /return (forward|reply)\(/);
-  assert.match(gateway, /return await reply\(m, update\.update_id\);/);
+  assert.match(gateway, /return await reply\(m, update\.update_id(?:, [^;]*)?\);/);
 });

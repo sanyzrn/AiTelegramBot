@@ -170,9 +170,13 @@ async function request(
       };
     }),
   ];
+  const headers: Record<string, string> = { Authorization: "Bearer " + apiKey, "Content-Type": "application/json" };
+  // OpenRouter uses the title for app attribution and rate-limit standing; a
+  // generic OpenAI-compatible server gets only the standard headers.
+  if (!custom) headers["X-Title"] = "Nexa";
   const r = await fetcher(endpoint, {
     method: "POST",
-    headers: { Authorization: "Bearer " + apiKey, "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({ model, messages, max_tokens: Math.min(opts.maxTokens || 4096, 4096) }),
     signal: AbortSignal.timeout(opts.timeoutMs || 90000),
     // A user-supplied host must not bounce the request (and key) to another address.

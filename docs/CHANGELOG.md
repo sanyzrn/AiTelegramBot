@@ -5,6 +5,12 @@
 
 # Nexa · Telegram bot
 
+## v10.8.0 faster replies, sharper tone, steadier delivery
+
+- **Faster replies.** The gateway now runs its independent lookups (flood guard, admin flow, preferences) in parallel and skips the admin-flow query for non-admins. The chosen AI context and preferences are reused by the chat path instead of being fetched twice. Daily reservation, history, memories and timezone load together before the model call. In the processor, config/preferences and retry/metric writes run in parallel, and success metrics + retry bookkeeping no longer block message delivery. The extra intent-classifier call is skipped for clearly casual/personal chat («امروز حالم بده»، «به نظرت چیه») and its deadline dropped to 3.5 s.
+- **Steadier connections.** Telegram webhook setup now asks for 40 concurrent connections instead of 2, so bursts no longer queue. OpenRouter requests carry an `X-Title` app header. Dashboard summary loads in two parallel batches instead of three, retries once on a transient network/timeout error, and paints the last cached summary instantly while refreshing.
+- **Better answers and tone.** The single system prompt now includes the user's current local date and time (so «امروز چندمه» is never guessed), forbids filler openers/closers and «as an AI» disclaimers, forbids LaTeX and tables (Markdown pipe tables are converted to bullets), and keeps bolding limited to key phrases. Tone guides got clearer boundaries. User-facing errors now distinguish timeouts, provider 5xx, empty answers and credential/config read failures with calm next steps.
+
 ## v10.6.1 personal keys are unlimited
 
 - Users running on **their own API key** have no daily quota and no per-minute rate limit (they pay for their usage). Users on the admin's key keep the limits configured in the admin panel (default, per-user and the flood guard). Enforced inside `saeed_ai_reserve_daily` (migration `20261005130000`) so every path — chat, tools, voice — behaves the same; usage is still counted for stats.

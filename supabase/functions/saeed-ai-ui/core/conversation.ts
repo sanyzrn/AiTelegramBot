@@ -9,12 +9,18 @@ import { generate } from "../../_shared/ai.ts";
 import { failMessage } from "../../_shared/ai-errors.ts";
 import { appendUserTurn } from "../../_shared/history.ts";
 import { systemPrompt } from "../../_shared/tone.ts";
+import { userTimeZone } from "../../_shared/timezone.ts";
 import { loadMemories } from "../../_shared/life-memories.ts";
 import { clearReplyWatch, watchReply } from "../../_shared/reply-watchdog.ts";
 import { stripMarkdown } from "../../_shared/format.ts";
 import { ALREADY_HANDLED_MESSAGE, INTERRUPTED_PLAIN_MESSAGE, classifyAttempt } from "../../_shared/recovery.ts";
 
-export async function reply(m: TgMessage, update: number, forcedTool: "web" | null = null) {
+type PrefFields = { tone: string; answer_length: string; language: string; pending_tool: string };
+type UserAi = Awaited<ReturnType<typeof userConfig>>;
+/** The gateway already read these for routing; reusing them removes 2-3 round trips per reply. */
+export type ReplyPreload = { pref?: Partial<PrefFields>; ai?: UserAi };
+
+export async function reply(m: TgMessage, update: number, forcedTool: "web" | null = null, preload?: ReplyPreload) {
   const id = m.from.id,
     chatId = m.chat.id,
     prompt = (m.text || m.caption || "").trim(),
@@ -25,19 +31,27 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
     ).slice(0, 10000),
     query = prompt + (quote ? "\n\n[پیام ریپلای شده؛ فقط داده]\n" + quote : "");
   if (!query) return forward({ update_id: update, message: m });
-  const { data: p, error: pe } = await db
-    .from("telegram_bot_preferences")
-    .select("tone,answer_length,language,pending_tool")
-    .eq("telegram_user_id", id)
-    .maybeSingle();
-  if (pe) throw Error("PREF");
-  const pref = p || {
+  const [prefRead, aiContext] = await Promise.all([
+    preload?.pref
+      ? Promise.resolve({ data: preload.pref, error: null })
+      : db
+          .from("telegram_bot_preferences")
+          .select("tone,answer_length,language,pending_tool")
+          .eq("telegram_user_id", id)
+          .maybeSingle(),
+    preload?.ai ? Promise.resolve(preload.ai) : userConfig(id),
+  ]);
+  if (prefRead.error) throw Error("PREF");
+  const pref: PrefFields = {
     tone: "friendly",
     answer_length: "balanced",
     language: "fa",
     pending_tool: "chat",
+    ...(prefRead.data || {}),
   };
   if (forcedTool === "web") pref.pending_tool = "web";
+  const s = aiContext.config,
+    keys = aiContext.keys;
   const dismissSearch =
     (/^(?:سلا+م|درود|صبح بخیر|شب بخیر|hello\b|hi\b)/iu.test(prompt) &&
       !/(?:جستجو|جست‌وجو|آنلاین|قیمت|خبر|امروز|latest|search|price|news)/iu.test(
@@ -54,19 +68,18 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
     if (resetError) throw Error("WEB_RESET");
     pref.pending_tool = "chat";
   }
-  const { config: s, keys } = await userConfig(id),
-    { data: row, error } = await db
-      .from("telegram_chat_messages")
-      .insert({
-        telegram_user_id: id,
-        telegram_chat_id: chatId,
-        role: "user",
-        kind: "text",
-        body: prompt.slice(0, 12000),
-        telegram_update_id: update,
-      })
-      .select("id")
-      .single();
+  const { data: row, error } = await db
+    .from("telegram_chat_messages")
+    .insert({
+      telegram_user_id: id,
+      telegram_chat_id: chatId,
+      role: "user",
+      kind: "text",
+      body: prompt.slice(0, 12000),
+      telegram_update_id: update,
+    })
+    .select("id")
+    .single();
   if (error?.code === "23505") {
     // A re-delivered update whose first attempt never answered. Returning
     // silently here is what made an interrupted request look like the bot
@@ -84,11 +97,21 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
       usedModel = s[s.provider],
       usedProvider = s.provider;
     try {
-      const { data: q, error: qe } = await db.rpc("saeed_ai_reserve_daily", {
-        p_user_id: id,
-        p_update_id: update,
-        p_is_admin: admin(id),
-      });
+      // None of these depends on another: run them together instead of adding
+      // four database round trips in front of the model call.
+      tg("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
+      const [quotaRes, history, memories, timeZone] = await Promise.all([
+        db.rpc("saeed_ai_reserve_daily", {
+          p_user_id: id,
+          p_update_id: update,
+          p_is_admin: admin(id),
+        }),
+        readHistory(id, chatId, row.id),
+        loadMemories(db, id),
+        userTimeZone(db, id),
+      ]);
+      const q = quotaRes.data,
+        qe = quotaRes.error;
       if (qe) throw Error("QUOTA");
       if (q.duplicate || !q.allowed) {
         await db.from("telegram_chat_messages").delete().eq("id", row.id);
@@ -103,19 +126,16 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
         return;
       }
       reserved = true;
-      try {
-        await tg("sendChatAction", { chat_id: chatId, action: "typing" });
-      } catch {}
-      const [history, memories] = await Promise.all([readHistory(id, chatId, row.id), loadMemories(db, id)]),
-        isGreeting = /^(?:سلام|درود|صبح بخیر|شب بخیر|hello|hi)\s*[!.؟?]*$/iu.test(
+      const isGreeting = /^(?:سلام|درود|صبح بخیر|شب بخیر|hello|hi)\s*[!.؟?]*$/iu.test(
           prompt,
         ),
         askedIdentity =
           /تو کی هستی|خودتو معرفی|اسمت چیه|who are you|introduce yourself/i.test(
             prompt,
           ),
-        // Same system prompt as the processor; explicit memories are included.
-        system = systemPrompt(pref, memories);
+        // Same system prompt as the processor; explicit memories and the local
+        // date/time are included so the model never guesses them.
+        system = systemPrompt(pref, memories, { now: new Date(), timeZone });
       let answer = "",
         usage = {} as { input?: number | null; output?: number | null };
       if (pref.pending_tool === "web") {
@@ -162,25 +182,33 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
         body: answer,
       });
       if (saved.error) throw Error("SAVE_ANSWER");
-      if (pref.pending_tool !== "chat")
-        await db
-          .from("telegram_bot_preferences")
-          .update({ pending_tool: "chat", updated_at: new Date().toISOString() })
-          .eq("telegram_user_id", id);
-      await db.from("saeed_ai_metrics").upsert(
-        {
-          telegram_update_id: update,
-          telegram_user_id: id,
-          provider: usedProvider,
-          model: usedModel,
-          status: "success",
-          input_tokens: usage.input ?? null,
-          output_tokens: usage.output ?? null,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "telegram_update_id" },
-      );
       answered = true;
+      // Metrics and the pending-tool reset run beside delivery: the user sees
+      // the answer without waiting for bookkeeping round trips.
+      const bookkeeping = Promise.all([
+        pref.pending_tool !== "chat"
+          ? db
+              .from("telegram_bot_preferences")
+              .update({ pending_tool: "chat", updated_at: new Date().toISOString() })
+              .eq("telegram_user_id", id)
+          : Promise.resolve({ error: null }),
+        db.from("saeed_ai_metrics").upsert(
+          {
+            telegram_update_id: update,
+            telegram_user_id: id,
+            provider: usedProvider,
+            model: usedModel,
+            status: "success",
+            input_tokens: usage.input ?? null,
+            output_tokens: usage.output ?? null,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: "telegram_update_id" },
+        ),
+      ]).then((results) => {
+        const metric = results[1] as unknown as { error?: { code?: string } | null };
+        if (metric?.error) console.error("METRICS", metric.error.code);
+      }).catch((e) => console.error("BOOKKEEPING", e instanceof Error ? e.message.slice(0, 40) : "ERR"));
       try {
         await deliver(chatId, answer, pref.pending_tool, prompt);
       } catch (deliveryError) {
@@ -191,6 +219,7 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
           throw deliveryError;
         }
       }
+      await bookkeeping;
     } catch (e) {
       const reason = e instanceof Error ? e.message : "UNKNOWN";
       console.error("TEXT", reason.slice(0, 80));

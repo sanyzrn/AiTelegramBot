@@ -58,5 +58,13 @@ export function failMessage(err: unknown, ctx: AiErrorContext = {}): string {
     return searchMessage(s);
   if (/429/.test(s))
     return "⏳ الان یکم شلوغه؛ کمی بعد دوباره امتحان کن. 😅";
+  if (/BOT_API_POOL|CONFIG/.test(s))
+    return "⚙️ تنظیمات سرویس هوش مصنوعی الان خونده نشد؛ چند لحظه بعد دوباره امتحان کن. اگه بازم تکرار شد به مدیر خبر بده. 💛";
+  if (/AI_5\d\d/.test(s))
+    return "🛠 سرویس هوش مصنوعی الان جواب نداد؛ چند لحظه بعد دوباره امتحان کن. 💛";
+  if (/EMPTY/.test(s))
+    return "🤔 مدل این بار جوابی نداد؛ دوباره امتحان کن. 💛";
+  if (/abort|timeout|timed\s*out/i.test(s))
+    return "⏱ جواب کمی طول کشید و قطع شد؛ دوباره امتحان کن. 💛";
   return "🙈 این درخواست درست انجام نشد؛ دوباره امتحان کن. 💛";
 }
