@@ -9,6 +9,7 @@ import { generate, type AiKeys, type Content } from "./ai.ts";
 import { failMessage } from "./ai-errors.ts";
 import type { ProviderCfg } from "./bot-config.ts";
 import type { TgMessage } from "./telegram.ts";
+import { isFollowUpQuestion, isFreshInfoQuestion, searchContext } from "./fresh-search.ts";
 
 /** Same history window in both entrypoints, even when the user replied to a message. */
 export const CHAT_HISTORY_LIMIT = 12;
@@ -28,14 +29,45 @@ export function withQuote(prompt: string, quoted: string): string {
   return quoted ? prompt + "\n\n[پیام ریپلای‌شده، فقط داده]\n" + quoted : prompt;
 }
 
-/** Recent turns for grounded web search; same wording as the gateway always used. */
-export function webQuery(history: Turn[], query: string): string {
-  const context = history
-    .slice(-4)
-    .map((x) => (x.role === "model" ? "Assistant: " : "User: ") + x.parts[0].text)
-    .join("\n");
-  return (context ? "Recent dialogue:\n" + context + "\n\n" : "") +
-    "Current question:\n" + query;
+const RESULT_NEEDED =
+  /(?:لینک|منبع|کدوم(?:ش|شون|شو|شونو)|همون|اون|آن|اسم(?:ش|شون)|جزئیات(?:ش)|ادام(?:هش|ش)|بیشترش)/iu;
+/** Asked when a follow-up reference cannot be resolved from the verified search. */
+export const SEARCH_CLARIFY =
+  "منظورت کدوم موضوع یا نتیجه بود؟ کمی واضح‌تر بگو تا درست جست‌وجو کنم.";
+
+/** Minimal context for grounded search: for a follow-up only the topic and
+ *  result of the verified search right before it (bounded), never memories,
+ *  unrelated text or full chat. */
+export function webQuery(history: Turn[], query: string, prompt = query): string {
+  const q = String(query || "").trim();
+  const p = String(prompt || "").trim();
+  let topic = "",
+    result = "";
+  if (!isFreshInfoQuestion(p) && isFollowUpQuestion(p)) {
+    ({ topic, result } = searchContext(history));
+  }
+  return (topic ? "Previous user question (context only):\n" + topic + "\n\n" : "") +
+    (result ? "Relevant previous result (context only):\n" + result + "\n\n" : "") +
+    "Current question:\n" + q;
+}
+
+export type WebTurnPlan =
+  | { route: "web"; input: string }
+  | { route: "chat"; clarify?: string };
+
+/** One routing decision shared by gateway and processor for fresh questions and
+ *  follow-ups. Missing/unclear references ask the user instead of searching. */
+export function planWebTurn(history: Turn[], prompt: string, query = prompt): WebTurnPlan {
+  const p = String(prompt || "").trim();
+  const q = String(query || p).trim();
+  if (isFreshInfoQuestion(p)) return { route: "web", input: webQuery(history, q, p) };
+  if (isFollowUpQuestion(p)) {
+    const ctx = searchContext(history);
+    if (ctx.topic && ctx.result) return { route: "web", input: webQuery(history, q, p) };
+    if (RESULT_NEEDED.test(p)) return { route: "chat", clarify: SEARCH_CLARIFY };
+    return { route: "chat" };
+  }
+  return { route: "chat" };
 }
 
 /** History, memories and timezone loaded together for one chat/web turn. */

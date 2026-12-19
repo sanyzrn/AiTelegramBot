@@ -12,6 +12,7 @@ import {
   cleanAnswer,
   generateChat,
   loadChatContext,
+  planWebTurn,
   saveFailedRetry,
   webQuery,
 } from "../../_shared/chat-engine.ts";
@@ -147,6 +148,19 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
           : Promise.resolve(null),
       ]);
       const { history, memories, timeZone, query } = chatCtx;
+      // Fresh info questions and their short follow-ups use the web tool
+      // automatically through the shared planner; unclear references ask.
+      let searchInput: string | null = null,
+        clarify = "";
+      if (pref.pending_tool !== "web") {
+        const plan = planWebTurn(history, prompt, query);
+        if (plan.route === "web") {
+          pref.pending_tool = "web";
+          searchInput = plan.input;
+        } else if (plan.clarify) {
+          clarify = plan.clarify;
+        }
+      }
       const q = quotaRes.data,
         qe = quotaRes.error;
       if (qe) throw Error("QUOTA");
@@ -186,7 +200,7 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
       // Same system prompt as the processor; known memories and the local
       // date/time are included so the model never guesses them. Everyday facts
       // (family names, interests) are saved in the background for later replies.
-      const autoMemory = pref.pending_tool === "chat" && pref.auto_memory_enabled === true
+      const autoMemory = pref.pending_tool === "chat" && !clarify && pref.auto_memory_enabled === true
         ? rememberAutoFacts(db, id, prompt)
         : Promise.resolve([]);
       const system = systemPrompt(pref, memories, { now: new Date(), timeZone });
@@ -195,12 +209,17 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
       const modelStart = Date.now();
       let modelMs = 0;
       try {
-        if (pref.pending_tool === "web") {
+        if (clarify) {
+          answer = clarify;
+        } else if (pref.pending_tool === "web") {
           // The web tool follows the ACTIVE provider (Gemini grounding or the
           // OpenRouter web plugin); it never silently calls the other service.
+          // Search never receives private memories; only the minimal webQuery
+          // context (topic and relevant result for a follow-up) is sent.
+          const searchSystem = systemPrompt(pref, [], { now: new Date(), timeZone });
           const r = await groundedSearch(
-            webQuery(history, query),
-            system,
+            searchInput ?? webQuery(history, query, prompt),
+            searchSystem,
             s,
             keys,
             fetch,

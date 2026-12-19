@@ -1,5 +1,6 @@
 import { parseTimerRequest } from "./timer.ts";
 import { isExpenseCommand } from "./life-expenses.ts";
+import { isFreshInfoQuestion } from "./fresh-search.ts";
 export type ToolIntent = "chat" | "remind" | "tasks" | "web" | "repo" | "summarize" | "translate" | "rewrite" | "calc" | "email" | "ideas" | "expenses" | "shopping" | "briefing"
   | "receipt" | "joke" | "story" | "horoscope" | "trivia" | "roast" | "archive";
 /** Find a saved note/file/message the bot kept for this user (never Telegram history). */
@@ -30,6 +31,8 @@ export function inferToolIntent(text: string): ToolIntent {
   if (EXPLICIT_WEB.test(input)) return "web";
   // Live-fact questions before how-to: «آب و هوای امروز چطوره؟» is weather, not a tutorial.
   if (LIVE_FACTS.test(input)) return "web";
+  // Fresh news/model questions like «مدل جدید گوگل چطوره؟» need the web tool too.
+  if (isFreshInfoQuestion(input)) return "web";
   if (/(?:چطور|چگونه|آموزش|مثال|how\s+to)/iu.test(input)) return "chat";
   if (ARCHIVE_SEARCH.test(input)) return "archive";
   if (parseTimerRequest(input)) return "remind";

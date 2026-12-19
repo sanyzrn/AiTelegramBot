@@ -23,11 +23,15 @@ test('shared chat engine uses one history window, quote format, web context and 
 
   const history = mergeTurns([
     { role: 'user', body: 'سؤال قبلی' },
-    { role: 'model', body: 'جواب قبلی' },
+    { role: 'model', body: 'جواب قبلی\n\n📚 منابع:\nمنبع\nhttps://example.com/source\n⏱ زمان بررسی: ۱۴۰۵/۰۹/۲۸' },
   ]);
   const query = webQuery(history, 'قیمت دلار؟');
-  assert.match(query, /Recent dialogue:\nUser: سؤال قبلی\nAssistant: جواب قبلی/);
-  assert.match(query, /Current question:\nقیمت دلار؟/);
+  assert.equal(query, 'Current question:\nقیمت دلار؟', 'a standalone fresh question sends no chat history');
+  const follow = webQuery(history, 'مثلاً یکی رو بگو');
+  assert.match(follow, /Previous user question \(context only\):\nسؤال قبلی/);
+  assert.match(follow, /Relevant previous result \(context only\):\nجواب قبلی/);
+  assert.doesNotMatch(follow, /https:\/\/example\.com|📚 منابع|⏱ زمان بررسی/, 'source block is not sent to search');
+  assert.match(follow, /Current question:\nمثلاً یکی رو بگو/);
   assert.equal(webQuery([], 'تنها'), 'Current question:\nتنها');
 
   assert.equal(
