@@ -129,6 +129,7 @@ jobs:
                 case when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'saeed_ai_memories' and column_name = 'source_kind') then 'column:saeed_ai_memories.source_kind' end,
                 case when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'saeed_ai_memories' and column_name = 'source_ref') then 'column:saeed_ai_memories.source_ref' end,
                 case when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'saeed_ai_memories' and column_name = 'updated_at') then 'column:saeed_ai_memories.updated_at' end,
+                case when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'saeed_ai_notes' and column_name = 'message_ref') then 'column:saeed_ai_notes.message_ref' end,
                 case when not exists (select 1 from pg_catalog.pg_constraint where conrelid = 'public.telegram_bot_preferences'::regclass and conname = 'telegram_bot_preferences_pending_tool_check' and pg_get_constraintdef(oid) like '%inbox_edit%' and pg_get_constraintdef(oid) like '%memory_edit%') then 'constraint:telegram_bot_preferences_pending_tool_check' end
               ], null)) as x
             ), '') as missing

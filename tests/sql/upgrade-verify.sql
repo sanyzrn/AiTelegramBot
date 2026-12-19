@@ -58,7 +58,11 @@ BEGIN
   ASSERT res->>'status' = 'done', 'confirm done';
   ASSERT jsonb_array_length(res->'skipped') = 1, 'stale reminder skipped';
   ASSERT (SELECT count(*) FROM public.saeed_ai_tasks WHERE telegram_user_id = 900) = 2, 'old task kept, new task added once';
-  ASSERT (SELECT count(*) FROM public.saeed_ai_notes WHERE telegram_user_id = 900 AND source_ref = 'tg:900:1234') = 1, 'note keeps Telegram message reference';
+  ASSERT (SELECT count(*) FROM public.saeed_ai_notes
+           WHERE telegram_user_id = 900
+             AND source_ref = 'inbox:' || draft_id::text || ':0'
+             AND message_ref = 'tg:900:1234') = 1,
+    'note has its own item reference and keeps the Telegram message reference';
   res := public.saeed_ai_inbox_confirm(draft_id, 900, 900, '[]'::jsonb, now());
   ASSERT res->>'status' = 'done', 'repeat tap reports done';
   ASSERT (SELECT count(*) FROM public.saeed_ai_tasks WHERE telegram_user_id = 900) = 2, 'repeat tap never duplicates';

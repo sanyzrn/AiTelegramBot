@@ -126,15 +126,22 @@ export function fakeDb(seed = {}, { rpc = {} } = {}) {
         if (item.kind === 'note') {
           const body = text.slice(0, 2000);
           if (!body) { skipped.push(item.text); out.push(item); return; }
-          const ref = draft.source_message_id != null ? `tg:${chat}:${draft.source_message_id}` : `inbox:${id}:${idx}`;
-          let existing = rows('saeed_ai_notes').find((r) => r.telegram_user_id === uid && r.source_ref === ref);
-          if (!existing) existing = pushRow('saeed_ai_notes', { telegram_user_id: uid, body, source_kind: draft.source_kind, source_ref: ref, updated_at: new Date().toISOString() });
-          saved = { table: 'saeed_ai_notes', id: existing.id };
+          const itemRef = `inbox:${id}:${idx}`;
+          const messageRef = draft.source_message_id != null ? `tg:${chat}:${draft.source_message_id}` : null;
+          const existing = rows('saeed_ai_notes').find((r) => r.telegram_user_id === uid && r.source_ref === itemRef);
+          if (existing) saved = { table: 'saeed_ai_notes', id: existing.id, created: false };
+          else {
+            const row = pushRow('saeed_ai_notes', {
+              telegram_user_id: uid, body, source_kind: draft.source_kind,
+              source_ref: itemRef, message_ref: messageRef, updated_at: new Date().toISOString(),
+            });
+            saved = { table: 'saeed_ai_notes', id: row.id, created: true };
+          }
         } else if (item.kind === 'task') {
           const task = text.slice(0, 200);
           if (!task) { skipped.push(item.text); out.push(item); return; }
           const row = pushRow('saeed_ai_tasks', { telegram_user_id: uid, task, done: false, priority: 2 });
-          saved = { table: 'saeed_ai_tasks', id: row.id };
+          saved = { table: 'saeed_ai_tasks', id: row.id, created: true };
         } else if (item.kind === 'reminder') {
           const at = item.remind_at ? Date.parse(item.remind_at) : NaN;
           if (!Number.isFinite(at) || at <= nowMs) { skipped.push(`${item.text} (زمانش گذشته یا نامعتبره)`); out.push(item); return; }
@@ -142,7 +149,7 @@ export function fakeDb(seed = {}, { rpc = {} } = {}) {
             telegram_user_id: uid, telegram_chat_id: chat, note: text.slice(0, 300),
             remind_at: new Date(at).toISOString(), repeat_rule: 'none', sent: false, canceled: false, status: 'pending',
           });
-          saved = { table: 'saeed_ai_reminders', id: row.id };
+          saved = { table: 'saeed_ai_reminders', id: row.id, created: true };
         } else if (item.kind === 'expense') {
           const rawAmount = String(item.amount_toman || '');
           const amount = /^\d{1,15}$/.test(rawAmount) ? BigInt(rawAmount) : 0n;
@@ -150,7 +157,7 @@ export function fakeDb(seed = {}, { rpc = {} } = {}) {
           const row = pushRow('saeed_ai_expenses', {
             telegram_user_id: uid, telegram_chat_id: chat, description: text.slice(0, 200), amount_toman: amount.toString(),
           });
-          saved = { table: 'saeed_ai_expenses', id: row.id };
+          saved = { table: 'saeed_ai_expenses', id: row.id, created: true };
         }
         if (saved) { item.saved = saved; out.push(item); } else out.push(item);
       });
@@ -168,6 +175,7 @@ export function fakeDb(seed = {}, { rpc = {} } = {}) {
       for (const item of Array.isArray(draft.items) ? draft.items : []) {
         const table = item?.saved?.table, key = Number(item?.saved?.id);
         if (!allowed.has(table) || !Number.isSafeInteger(key)) continue;
+        if (item?.saved?.created === false) continue;
         const list = rows(table);
         const keep = list.filter((r) => !(r.id === key && r.telegram_user_id === uid));
         if (keep.length !== list.length) deleted++;

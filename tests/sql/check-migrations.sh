@@ -26,6 +26,7 @@ for pass in 1 2; do
   echo "PASS $pass: fresh install migrations applied"
 done
 run -f tests/sql/smoke.sql
+run -f tests/sql/inbox-notes.sql
 
 # --- 2) Upgrade from the previous production schema -------------------------
 run -d postgres -c "DROP DATABASE IF EXISTS \"$upgrade_db\";"
@@ -43,4 +44,5 @@ for pass in 1 2; do
 done
 run_db "$upgrade_db" -f tests/sql/upgrade-verify.sql
 run_db "$upgrade_db" -f tests/sql/smoke.sql
+run_db "$upgrade_db" -f tests/sql/inbox-notes.sql
 echo "PASS: fresh install, incremental upgrade, idempotency and smoke tests"

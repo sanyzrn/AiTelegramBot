@@ -16,7 +16,7 @@ export type InboxItem = {
   amount_toman?: string;
   remind_at?: string;
   ambiguous?: string;
-  saved?: { table: string; id: number };
+  saved?: { table: string; id: number; created?: boolean };
 };
 export type InboxSource = "voice" | "photo" | "forward" | "text";
 

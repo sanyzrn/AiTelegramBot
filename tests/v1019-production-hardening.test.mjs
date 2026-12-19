@@ -40,13 +40,63 @@ test('inbox confirm is one atomic RPC: an error leaves no rows and the draft pen
   await inboxCallback(c, 7, 77, 'ok', id, NaN, undefined, now);
   assert.equal(db.rows('saeed_ai_notes').length, 1);
   assert.equal(db.rows('saeed_ai_tasks').length, 1);
-  assert.equal(db.rows('saeed_ai_notes')[0].source_ref, 'tg:77:555', 'note keeps the real Telegram message reference');
+  assert.equal(db.rows('saeed_ai_notes')[0].source_ref, `inbox:${id}:0`, 'note has its own inbox item reference');
+  assert.equal(db.rows('saeed_ai_notes')[0].message_ref, 'tg:77:555', 'note keeps the real Telegram message reference');
+  assert.equal(db.rows('saeed_ai_inbox_pending').find((r) => r.id === id).items[0].saved.created, true, 'inserted note is marked created');
   assert.equal(db.rows('saeed_ai_inbox_pending').find((r) => r.id === id).status, 'done');
 
   // Repeated tap after success never duplicates.
   await inboxCallback(c, 7, 77, 'ok', id, NaN, undefined, now);
   assert.equal(db.rows('saeed_ai_notes').length, 1);
   assert.equal(db.rows('saeed_ai_tasks').length, 1);
+});
+
+test('inbox notes from one source message save independently and undo keeps pre-existing notes', async () => {
+  const db = fakeDb({
+    saeed_ai_notes: [{ id: 90, telegram_user_id: 7, body: 'یادداشت قبلی', source_kind: 'text', source_ref: 'manual:1', message_ref: 'tg:77:555' }],
+  });
+  const { c } = fakeCtx(db);
+  const now = Date.parse('2026-12-19T10:00:00.000Z');
+  const id = await createInboxDraft(c, 7, 77, 'forward', 'دو یادداشت', [
+    { kind: 'note', text: 'یادداشت اول', selected: true },
+    { kind: 'note', text: 'یادداشت دوم', selected: true },
+  ], { sourceMessageId: 555 });
+
+  await inboxCallback(c, 7, 77, 'ok', id, NaN, undefined, now);
+  const notes = db.rows('saeed_ai_notes');
+  assert.equal(notes.length, 3, 'two new notes plus the pre-existing note');
+  assert.equal(new Set(notes.map((n) => n.source_ref)).size, 3, 'each note has its own item reference');
+  assert.ok(notes.every((n) => n.message_ref === 'tg:77:555'), 'all notes keep the same message reference');
+  const draftRow = db.rows('saeed_ai_inbox_pending').find((r) => r.id === id);
+  assert.deepEqual(draftRow.items.map((it) => it.saved.created), [true, true]);
+
+  await inboxCallback(c, 7, 77, 'ok', id, NaN, undefined, now);
+  assert.equal(db.rows('saeed_ai_notes').length, 3, 'repeat confirm never duplicates');
+
+  await inboxCallback(c, 7, 77, 'undo', id, NaN, undefined, now + 1000);
+  assert.equal(db.rows('saeed_ai_notes').length, 1, 'undo removes only notes created by this draft');
+  assert.equal(db.rows('saeed_ai_notes')[0].id, 90, 'pre-existing note with the same message reference survives');
+});
+
+test('inbox confirm reuses an existing row without owning it for undo', async () => {
+  const db = fakeDb();
+  const { c } = fakeCtx(db);
+  const now = Date.parse('2026-12-19T10:00:00.000Z');
+  const id = await createInboxDraft(c, 7, 77, 'text', 'یادداشت', [
+    { kind: 'note', text: 'یادداشت جدید', selected: true },
+  ]);
+  await db.from('saeed_ai_notes').insert({
+    telegram_user_id: 7, body: 'یادداشت از قبل موجود', source_kind: 'text', source_ref: `inbox:${id}:0`, message_ref: null,
+  });
+  const existingId = db.rows('saeed_ai_notes')[0].id;
+  await inboxCallback(c, 7, 77, 'ok', id, NaN, undefined, now);
+  assert.equal(db.rows('saeed_ai_notes').length, 1, 'existing row is reused, not duplicated');
+  const draftRow = db.rows('saeed_ai_inbox_pending').find((r) => r.id === id);
+  assert.equal(draftRow.items[0].saved.id, existingId);
+  assert.equal(draftRow.items[0].saved.created, false, 'reused row is not marked created');
+  await inboxCallback(c, 7, 77, 'undo', id, NaN, undefined, now + 1000);
+  assert.equal(db.rows('saeed_ai_notes').length, 1, 'undo keeps the pre-existing row');
+  assert.equal(db.rows('saeed_ai_notes')[0].body, 'یادداشت از قبل موجود');
 });
 
 test('inbox confirm lost after commit: retry sees done without duplicates', async () => {
@@ -165,7 +215,7 @@ test('migration order, version marker and deploy object gate stay in sync', () =
   assert.match(migration, /saeed_ai_schema_version\(\)[\s\S]*?SELECT '20261211160000'/);
   for (const object of [
     'saeed_ai_notes', 'saeed_ai_inbox_pending', 'saeed_ai_memory_uses',
-    'auto_memory_enabled', 'pending_ref', 'day_snooze_at', 'source_kind', 'source_ref',
+    'auto_memory_enabled', 'pending_ref', 'day_snooze_at', 'source_kind', 'source_ref', 'message_ref',
     'saeed_ai_inbox_confirm', 'saeed_ai_inbox_undo',
   ]) assert.ok(migration.includes(object), `migration defines ${object}`);
   assert.match(migration, /CREATE OR REPLACE FUNCTION public\.saeed_ai_inbox_confirm/);
@@ -179,7 +229,7 @@ test('migration order, version marker and deploy object gate stay in sync', () =
   for (const object of [
     'public.saeed_ai_notes', 'public.saeed_ai_inbox_pending', 'public.saeed_ai_memory_uses',
     "saeed_ai_inbox_confirm(bigint,bigint,bigint,jsonb,timestamptz)", 'saeed_ai_inbox_undo(bigint,bigint)',
-    'auto_memory_enabled', 'pending_ref', 'day_snooze_at', 'source_kind', 'source_ref', 'inbox_edit', 'memory_edit',
+    'auto_memory_enabled', 'pending_ref', 'day_snooze_at', 'source_kind', 'source_ref', 'message_ref', 'inbox_edit', 'memory_edit',
   ]) assert.ok(gate.includes(object), `deploy gate checks ${object}`);
   assert.match(gate, /\[ -z "\$missing" \]/);
   assert.match(gate, /exit 1/);
@@ -187,6 +237,7 @@ test('migration order, version marker and deploy object gate stay in sync', () =
   const shell = readFileSync(new URL('./sql/check-migrations.sh', import.meta.url), 'utf8');
   assert.match(shell, /upgrade-seed\.sql/);
   assert.match(shell, /upgrade-verify\.sql/);
+  assert.match(shell, /inbox-notes\.sql/);
   assert.match(shell, /new_migration/);
 });
 
@@ -221,9 +272,10 @@ test('memory provenance never claims use from question overlap alone, and unknow
 test('opening a retained hit reopens the real user message/file when a valid reference exists, otherwise says stored text only', async () => {
   const db = fakeDb({
     saeed_ai_notes: [
-      { id: 1, telegram_user_id: 7, body: 'یادداشت با مرجع', source_kind: 'photo', source_ref: 'tg:77:555', created_at: '2026-12-19T10:00:00.000Z' },
-      { id: 2, telegram_user_id: 7, body: 'یادداشت بدون مرجع', source_kind: 'text', source_ref: null, created_at: '2026-12-19T10:00:00.000Z' },
-      { id: 3, telegram_user_id: 7, body: 'مرجع چت دیگر', source_kind: 'forward', source_ref: 'tg:88:999', created_at: '2026-12-19T10:00:00.000Z' },
+      { id: 1, telegram_user_id: 7, body: 'یادداشت با مرجع', source_kind: 'photo', source_ref: 'inbox:1:0', message_ref: 'tg:77:555', created_at: '2026-12-19T10:00:00.000Z' },
+      { id: 2, telegram_user_id: 7, body: 'یادداشت بدون مرجع', source_kind: 'text', source_ref: 'inbox:1:1', message_ref: null, created_at: '2026-12-19T10:00:00.000Z' },
+      { id: 3, telegram_user_id: 7, body: 'مرجع چت دیگر', source_kind: 'forward', source_ref: 'inbox:1:2', message_ref: 'tg:88:999', created_at: '2026-12-19T10:00:00.000Z' },
+      { id: 5, telegram_user_id: 7, body: 'یادداشت قدیمی با مرجع در source_ref', source_kind: 'text', source_ref: 'tg:77:557', created_at: '2026-12-19T10:00:00.000Z' },
     ],
     saeed_ai_memories: [
       { id: 4, telegram_user_id: 7, fact: 'حافظه بی‌منبع', source_kind: null, source_ref: null, created_at: '2026-12-19T10:00:00.000Z' },
@@ -243,6 +295,11 @@ test('opening a retained hit reopens the real user message/file when a valid ref
   await openSearchHit(c, 7, 77, 'note', 3);
   assert.equal(telegram.length, before, 'reference to another chat is never opened');
   assert.match(sent.at(-1).text, /فقط همین متن ذخیره‌شده موجوده/);
+
+  await openSearchHit(c, 7, 77, 'note', 5);
+  assert.equal(telegram.at(-1).method, 'copyMessage');
+  assert.deepEqual(telegram.at(-1).payload, { chat_id: 77, from_chat_id: 77, message_id: 557 });
+  assert.match(sent.at(-1).text, /یادداشت قدیمی با مرجع/);
 
   await openSearchHit(c, 7, 77, 'memory', 4);
   assert.match(sent.at(-1).text, /نامعلوم/);

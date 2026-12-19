@@ -49,10 +49,15 @@ CREATE TABLE IF NOT EXISTS public.saeed_ai_notes (
   telegram_user_id BIGINT NOT NULL CHECK (telegram_user_id > 0),
   body TEXT NOT NULL CHECK (char_length(body) BETWEEN 1 AND 2000),
   source_kind TEXT,
+  -- Unique per inbox item (inbox:<draft>:<index>) or other source key.
   source_ref TEXT,
+  -- Real reference to the user's Telegram message/file (tg:<chat>:<message>).
+  -- Kept separate from source_ref so several notes from one message stay independent.
+  message_ref TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE public.saeed_ai_notes ADD COLUMN IF NOT EXISTS message_ref TEXT;
 CREATE INDEX IF NOT EXISTS saeed_ai_notes_user_idx
   ON public.saeed_ai_notes (telegram_user_id, id DESC);
 CREATE INDEX IF NOT EXISTS saeed_ai_notes_user_ref_idx
@@ -103,7 +108,9 @@ DECLARE
   v_id bigint;
   v_amount numeric;
   v_at timestamptz;
-  v_ref text;
+  v_item_ref text;
+  v_message_ref text;
+  v_created boolean;
 BEGIN
   SELECT * INTO v_row FROM public.saeed_ai_inbox_pending
    WHERE id = p_id AND telegram_user_id = p_user_id FOR UPDATE;
@@ -145,6 +152,7 @@ BEGIN
       v_text := btrim(COALESCE(v_item ->> 'text', ''));
       v_saved := NULL;
       v_id := NULL;
+      v_created := NULL;
 
       IF v_kind = 'note' THEN
         v_text := left(v_text, 2000);
@@ -153,20 +161,27 @@ BEGIN
           v_out := v_out || jsonb_build_array(v_item);
           CONTINUE;
         END IF;
-        IF v_row.source_message_id IS NOT NULL THEN
-          v_ref := 'tg:' || v_row.telegram_chat_id::text || ':' || v_row.source_message_id::text;
-        ELSE
-          v_ref := 'inbox:' || p_id::text || ':' || v_idx::text;
-        END IF;
+        -- Every inbox item has its own key; the message reference is shared
+        -- metadata only, so several notes from one message are independent.
+        v_item_ref := 'inbox:' || p_id::text || ':' || v_idx::text;
+        v_message_ref := CASE
+          WHEN v_row.source_message_id IS NOT NULL
+            THEN 'tg:' || v_row.telegram_chat_id::text || ':' || v_row.source_message_id::text
+          ELSE NULL
+        END;
         SELECT id INTO v_id FROM public.saeed_ai_notes
-         WHERE telegram_user_id = p_user_id AND source_ref = v_ref
+         WHERE telegram_user_id = p_user_id AND source_ref = v_item_ref
          ORDER BY id LIMIT 1;
         IF v_id IS NULL THEN
-          INSERT INTO public.saeed_ai_notes (telegram_user_id, body, source_kind, source_ref)
-          VALUES (p_user_id, v_text, v_row.source_kind, v_ref)
+          INSERT INTO public.saeed_ai_notes (telegram_user_id, body, source_kind, source_ref, message_ref)
+          VALUES (p_user_id, v_text, v_row.source_kind, v_item_ref, v_message_ref)
           RETURNING id INTO v_id;
+          v_created := true;
+        ELSE
+          -- Found an existing row: reuse it for this reply but never own it.
+          v_created := false;
         END IF;
-        v_saved := jsonb_build_object('table', 'saeed_ai_notes', 'id', v_id);
+        v_saved := jsonb_build_object('table', 'saeed_ai_notes', 'id', v_id, 'created', v_created);
       ELSIF v_kind = 'task' THEN
         v_text := left(v_text, 200);
         IF v_text = '' THEN
@@ -177,7 +192,8 @@ BEGIN
         INSERT INTO public.saeed_ai_tasks (telegram_user_id, task, done, priority)
         VALUES (p_user_id, v_text, false, 2)
         RETURNING id INTO v_id;
-        v_saved := jsonb_build_object('table', 'saeed_ai_tasks', 'id', v_id);
+        v_created := true;
+        v_saved := jsonb_build_object('table', 'saeed_ai_tasks', 'id', v_id, 'created', v_created);
       ELSIF v_kind = 'reminder' THEN
         v_at := NULL;
         BEGIN
@@ -193,7 +209,8 @@ BEGIN
         INSERT INTO public.saeed_ai_reminders (telegram_user_id, telegram_chat_id, note, remind_at, repeat_rule)
         VALUES (p_user_id, p_chat_id, left(v_text, 300), v_at, 'none')
         RETURNING id INTO v_id;
-        v_saved := jsonb_build_object('table', 'saeed_ai_reminders', 'id', v_id);
+        v_created := true;
+        v_saved := jsonb_build_object('table', 'saeed_ai_reminders', 'id', v_id, 'created', v_created);
       ELSIF v_kind = 'expense' THEN
         v_amount := NULL;
         IF COALESCE(v_item ->> 'amount_toman', '') ~ '^[0-9]{1,15}$' THEN
@@ -207,7 +224,8 @@ BEGIN
         INSERT INTO public.saeed_ai_expenses (telegram_user_id, telegram_chat_id, description, amount_toman)
         VALUES (p_user_id, p_chat_id, left(v_text, 200), v_amount::bigint)
         RETURNING id INTO v_id;
-        v_saved := jsonb_build_object('table', 'saeed_ai_expenses', 'id', v_id);
+        v_created := true;
+        v_saved := jsonb_build_object('table', 'saeed_ai_expenses', 'id', v_id, 'created', v_created);
       END IF;
 
       IF v_saved IS NOT NULL THEN
@@ -226,8 +244,9 @@ END $$;
 REVOKE ALL ON FUNCTION public.saeed_ai_inbox_confirm(bigint, bigint, bigint, jsonb, timestamptz) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.saeed_ai_inbox_confirm(bigint, bigint, bigint, jsonb, timestamptz) TO service_role;
 
--- Undo deletes only the rows recorded in this draft and marks it undone in one
--- transaction. A second tap is a no-op; another user or draft is never touched.
+-- Undo deletes only the rows this draft created (not rows that already existed
+-- and were only reused) and marks it undone in one transaction. A second tap is
+-- a no-op; another user or draft is never touched.
 CREATE OR REPLACE FUNCTION public.saeed_ai_inbox_undo(
   p_id bigint,
   p_user_id bigint
@@ -254,6 +273,10 @@ BEGIN
 
   FOR v_item IN SELECT value FROM jsonb_array_elements(COALESCE(v_row.items, '[]'::jsonb)) LOOP
     IF jsonb_typeof(v_item) <> 'object' OR NOT (v_item ? 'saved') THEN
+      CONTINUE;
+    END IF;
+    -- Rows that already existed and were only reused are not owned by this draft.
+    IF COALESCE(v_item -> 'saved' ->> 'created', 'true') = 'false' THEN
       CONTINUE;
     END IF;
     v_table := v_item -> 'saved' ->> 'table';

@@ -73,7 +73,7 @@ export async function searchRetained(
     }
   };
   await Promise.all([
-    read("saeed_ai_notes", "id,body,source_kind,source_ref,created_at", (r) => ({
+    read("saeed_ai_notes", "id,body,source_kind,source_ref,message_ref,created_at", (r) => ({
       kind: "note", id: Number(r.id), title: textOf(r.body).split("\n")[0].slice(0, 70),
       body: textOf(r.body).slice(0, 800), date: textOf(r.created_at),
     })),
@@ -145,7 +145,7 @@ export async function archiveSearch(c: LifeContext, id: number, chat: number, qu
 }
 
 const OPEN_TABLE: Record<SearchKind, { table: string; cols: string }> = {
-  note: { table: "saeed_ai_notes", cols: "id,body,source_kind,source_ref,created_at" },
+  note: { table: "saeed_ai_notes", cols: "id,body,source_kind,source_ref,message_ref,created_at" },
   task: { table: "saeed_ai_tasks", cols: "id,task,done,due_at,created_at" },
   reminder: { table: "saeed_ai_reminders", cols: "id,note,remind_at,repeat_rule,created_at" },
   expense: { table: "saeed_ai_expenses", cols: "id,description,amount_toman,created_at" },
@@ -179,7 +179,7 @@ export async function openSearchHit(c: LifeContext, id: number, chat: number, ki
   // If this note points at the user's own Telegram message/file, open that exact
   // message by copying it back to this chat. Never guess or fabricate a link.
   if (kind === "note") {
-    const ref = parseTelegramRef(data.source_ref);
+    const ref = parseTelegramRef(data.message_ref) || parseTelegramRef(data.source_ref);
     if (ref && ref.chatId === chat) {
       try {
         await c.tg("copyMessage", { chat_id: chat, from_chat_id: chat, message_id: ref.messageId });
