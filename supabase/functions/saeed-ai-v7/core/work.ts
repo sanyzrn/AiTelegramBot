@@ -13,13 +13,13 @@ import { proposeInboxFromText, INBOX_IMAGE_PROMPT } from "../../_shared/inbox.ts
 import { loadMemoryRows } from "../../_shared/life-memories.ts";
 import { recordMemoryUse, usedMemories } from "../../_shared/memory-visible.ts";
 import { groundedSearch } from "../../_shared/web-search.ts";
-import { isFreshInfoQuestion, needsSearchFollowUp } from "../../_shared/fresh-search.ts";
 import { appendUserTurn } from "../../_shared/history.ts";
 import {
   chatContents,
   cleanAnswer,
   generateChat,
   loadChatContext,
+  planWebTurn,
   RETRY_NOTE,
   saveFailedRetry,
   webQuery,
@@ -578,18 +578,20 @@ async function work(
     // Web and chat build their user turn the same way as the gateway.
     const query = chatCtx?.query || input;
     // Fresh info questions and their short follow-ups use the web tool
-    // automatically; normal chat stays on the chat path.
-    if (
-      plainTextChat && tool === "chat" && chatCtx &&
-      (isFreshInfoQuestion(prompt) || needsSearchFollowUp(history, query))
-    ) tool = "web";
+    // automatically through the shared planner; unclear references ask.
+    let clarify = "";
+    if (plainTextChat && tool === "chat" && chatCtx) {
+      const plan = planWebTurn(history, prompt, query);
+      if (plan.route === "web") tool = "web";
+      else if (plan.clarify) clarify = plan.clarify;
+    }
     // Everyday facts from plain chat (family names, interests) are saved in the
     // background and already feed the next reply through the system prompt.
-    const autoMemory = plainTextChat && tool === "chat" && p.auto_memory_enabled === true
+    const autoMemory = plainTextChat && tool === "chat" && !clarify && p.auto_memory_enabled === true
       ? rememberAutoFacts(db, id, prompt)
       : Promise.resolve([]);
     if (plainTextChat && tool === "web") {
-      input = webQuery(history, query);
+      input = webQuery(history, query, prompt);
       // Search never receives private memories, only the minimal web context.
       system = systemPrompt(p, [], { now: new Date(), timeZone });
     }
@@ -597,7 +599,7 @@ async function work(
     // classified the intent. The search follows the ACTIVE provider: Gemini
     // grounds with google_search, OpenRouter uses its web plugin. Regular
     // Gemini chat can also ground live answers (admin-switchable).
-    if (plainTextChat && tool === "chat") draft = createStreamDraft(tg, chat);
+    if (plainTextChat && tool === "chat" && !clarify) draft = createStreamDraft(tg, chat);
     const funActive = !med && !document && isFunTool(tool);
     const funFallback = () =>
       ({
@@ -611,18 +613,28 @@ async function work(
     let modelMs = 0;
     let result: Awaited<ReturnType<typeof groundedSearch>>;
     try {
-      result = tool === "web"
-        ? await groundedSearch(input, system, s, aiKeys, fetch, { timeZone })
-        : await generateChat(
-          s,
-          aiKeys,
-          plainTextChat ? chatContents(history, query) : appendUserTurn(history, parts),
-          system,
-          {
-            search: tool === "chat" && !med && !document && s.chatSearch && s.provider === "gemini",
-            onDelta: draft ? (full: string) => draft?.push(full) : undefined,
-          },
-        );
+      if (clarify) {
+        result = {
+          text: clarify,
+          usage: {},
+          model: "clarify",
+          provider: s.provider,
+          sources: 0,
+        } as unknown as Awaited<ReturnType<typeof groundedSearch>>;
+      } else {
+        result = tool === "web"
+          ? await groundedSearch(input, system, s, aiKeys, fetch, { timeZone })
+          : await generateChat(
+            s,
+            aiKeys,
+            plainTextChat ? chatContents(history, query) : appendUserTurn(history, parts),
+            system,
+            {
+              search: tool === "chat" && !med && !document && s.chatSearch && s.provider === "gemini",
+              onDelta: draft ? (full: string) => draft?.push(full) : undefined,
+            },
+          );
+      }
     } catch (funModelError) {
       // Fun must never die because the provider is down: use the offline bank.
       if (!funActive) throw funModelError;

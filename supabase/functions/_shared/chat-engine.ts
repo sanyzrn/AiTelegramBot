@@ -9,7 +9,7 @@ import { generate, type AiKeys, type Content } from "./ai.ts";
 import { failMessage } from "./ai-errors.ts";
 import type { ProviderCfg } from "./bot-config.ts";
 import type { TgMessage } from "./telegram.ts";
-import { isFollowUpQuestion } from "./fresh-search.ts";
+import { isFollowUpQuestion, isFreshInfoQuestion, needsSearchFollowUp } from "./fresh-search.ts";
 
 /** Same history window in both entrypoints, even when the user replied to a message. */
 export const CHAT_HISTORY_LIMIT = 12;
@@ -29,17 +29,80 @@ export function withQuote(prompt: string, quoted: string): string {
   return quoted ? prompt + "\n\n[پیام ریپلای‌شده، فقط داده]\n" + quoted : prompt;
 }
 
-/** Minimal context for grounded search: for a follow-up only the previous
- *  user question (bounded), never memories, assistant text or the full chat. */
-export function webQuery(history: Turn[], query: string): string {
+const SOURCE_MARK = /📚 منابع:|⏱ زمان بررسی/;
+const GREETING = /^(?:سلام|درود|صبح بخیر|شب بخیر|hello|hi)[!.,؟?\s]*$/iu;
+const RESULT_NEEDED =
+  /(?:لینک|منبع|کدوم(?:ش|شون|و)?|همون|اون|آن|اسم(?:ش|شون)|جزئیات(?:ش)?|ادام(?:ه|ش)|بیشتر(?:ش)?|توضیح(?:ش)?)/iu;
+/** Asked when a follow-up reference cannot be resolved from recent search context. */
+export const SEARCH_CLARIFY =
+  "منظورت کدوم موضوع یا نتیجه بود؟ کمی واضح‌تر بگو تا درست جست‌وجو کنم.";
+
+/** Minimal context for a follow-up: the search topic and the relevant grounded
+ *  result only. Never memories, older unrelated turns or the full chat. */
+function searchContext(history: Turn[], prompt: string) {
+  let topic = "",
+    result = "";
+  let lastModel = -1;
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].role === "model") {
+      lastModel = i;
+      break;
+    }
+  }
+  const lastSearchModel =
+    lastModel >= 0 && SOURCE_MARK.test(history[lastModel].parts?.[0]?.text || "") ? lastModel : -1;
+  const limit = lastSearchModel >= 0 ? lastSearchModel : history.length;
+  let topicIndex = -1;
+  for (let i = limit - 1; i >= 0; i--) {
+    const t = history[i];
+    const text = (t.parts?.[0]?.text || "").trim();
+    if (t.role !== "user" || !text) continue;
+    if (isFollowUpQuestion(text) || GREETING.test(text)) continue;
+    topicIndex = i;
+    break;
+  }
+  if (topicIndex >= 0) topic = (history[topicIndex].parts?.[0]?.text || "").trim().slice(-300);
+  if (lastSearchModel > topicIndex && topicIndex >= 0) {
+    const raw = history[lastSearchModel].parts?.[0]?.text || "";
+    const main = raw.split(/📚 منابع:|⏱ زمان بررسی/)[0].trim();
+    if (main) result = main.slice(0, 700);
+  }
+  return { topic, result };
+}
+
+/** Minimal context for grounded search: for a follow-up only the topic and
+ *  relevant result (bounded), never memories, unrelated text or full chat. */
+export function webQuery(history: Turn[], query: string, prompt = query): string {
   const q = String(query || "").trim();
-  let context = "";
-  if (isFollowUpQuestion(q)) {
-    const prev = [...history].reverse().find((x) => x.role === "user" && x.parts?.[0]?.text);
-    context = (prev?.parts[0].text || "").trim().slice(-300);
+  const p = String(prompt || "").trim();
+  let context = "",
+    result = "";
+  if (!isFreshInfoQuestion(p) && isFollowUpQuestion(p)) {
+    ({ topic: context, result } = searchContext(history, p));
   }
   return (context ? "Previous user question (context only):\n" + context + "\n\n" : "") +
+    (result ? "Relevant previous result (context only):\n" + result + "\n\n" : "") +
     "Current question:\n" + q;
+}
+
+export type WebTurnPlan =
+  | { route: "web"; input: string }
+  | { route: "chat"; clarify?: string };
+
+/** One routing decision shared by gateway and processor for fresh questions and
+ *  follow-ups. Missing/unclear references ask the user instead of searching. */
+export function planWebTurn(history: Turn[], prompt: string, query = prompt): WebTurnPlan {
+  const p = String(prompt || "").trim();
+  const q = String(query || p).trim();
+  if (isFreshInfoQuestion(p)) return { route: "web", input: webQuery(history, q, p) };
+  if (isFollowUpQuestion(p)) {
+    if (!needsSearchFollowUp(history, p)) return { route: "chat", clarify: SEARCH_CLARIFY };
+    const ctx = searchContext(history, p);
+    if (!ctx.topic && !ctx.result) return { route: "chat", clarify: SEARCH_CLARIFY };
+    if (RESULT_NEEDED.test(p) && !ctx.result) return { route: "chat", clarify: SEARCH_CLARIFY };
+    return { route: "web", input: webQuery(history, q, p) };
+  }
+  return { route: "chat" };
 }
 
 /** History, memories and timezone loaded together for one chat/web turn. */
