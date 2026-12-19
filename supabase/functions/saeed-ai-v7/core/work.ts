@@ -13,6 +13,7 @@ import { proposeInboxFromText, INBOX_IMAGE_PROMPT } from "../../_shared/inbox.ts
 import { loadMemoryRows } from "../../_shared/life-memories.ts";
 import { recordMemoryUse, usedMemories } from "../../_shared/memory-visible.ts";
 import { groundedSearch } from "../../_shared/web-search.ts";
+import { isFreshInfoQuestion, needsSearchFollowUp } from "../../_shared/fresh-search.ts";
 import { appendUserTurn } from "../../_shared/history.ts";
 import {
   chatContents,
@@ -573,15 +574,25 @@ async function work(
         loadMemories(db, id),
         userTimeZone(db, id),
       ]);
-    const system = systemPrompt(p, memories, { now: new Date(), timeZone });
+    let system = systemPrompt(p, memories, { now: new Date(), timeZone });
+    // Web and chat build their user turn the same way as the gateway.
+    const query = chatCtx?.query || input;
+    // Fresh info questions and their short follow-ups use the web tool
+    // automatically; normal chat stays on the chat path.
+    if (
+      plainTextChat && tool === "chat" && chatCtx &&
+      (isFreshInfoQuestion(prompt) || needsSearchFollowUp(history, query))
+    ) tool = "web";
     // Everyday facts from plain chat (family names, interests) are saved in the
     // background and already feed the next reply through the system prompt.
     const autoMemory = plainTextChat && tool === "chat" && p.auto_memory_enabled === true
       ? rememberAutoFacts(db, id, prompt)
       : Promise.resolve([]);
-    // Web and chat build their user turn the same way as the gateway.
-    const query = chatCtx?.query || input;
-    if (plainTextChat && tool === "web") input = webQuery(history, query);
+    if (plainTextChat && tool === "web") {
+      input = webQuery(history, query);
+      // Search never receives private memories, only the minimal web context.
+      system = systemPrompt(p, [], { now: new Date(), timeZone });
+    }
     // The «آنلاین» tool must actually search, no matter which entrypoint
     // classified the intent. The search follows the ACTIVE provider: Gemini
     // grounds with google_search, OpenRouter uses its web plugin. Regular

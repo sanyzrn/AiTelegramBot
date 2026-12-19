@@ -16,8 +16,9 @@ export type GroundedResult = {
 };
 
 type Part = { text?: string; thought?: boolean };
+type WebChunk = { uri?: string; title?: string; publishedAt?: string; published_at?: string; date?: string };
 type GroundingMetadata = {
-  groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
+  groundingChunks?: Array<{ web?: WebChunk }>;
   webSearchQueries?: string[];
   searchEntryPoint?: unknown;
 };
@@ -48,25 +49,36 @@ export function extractSources(g: GroundingMetadata | undefined): Source[] {
   return [
     ...new Map<string, Source>(
       (g?.groundingChunks || [])
-        .filter((x: { web?: { uri?: string; title?: string } }) =>
+        .filter((x: { web?: WebChunk }) =>
           /^https:\/\//.test(x.web?.uri || ""))
-        .map((x: { web?: { uri?: string; title?: string } }) => [
-          x.web!.uri as string,
-          { title: x.web?.title, uri: x.web!.uri as string },
-        ]),
+        .map((x: { web?: WebChunk }) => {
+          const pub = x.web?.publishedAt || x.web?.published_at || x.web?.date;
+          const src: Source = { title: x.web?.title, uri: x.web!.uri as string };
+          if (pub) src.publishedAt = pub;
+          return [x.web!.uri as string, src];
+        }),
     ).values(),
   ].slice(0, 5);
 }
 
 /** OpenRouter web-plugin citations (message.annotations[].url_citation). */
-type UrlCitation = { annotations?: Array<{ type?: string; url_citation?: { url?: string; title?: string } }> };
+type UrlCitation = {
+  annotations?: Array<{
+    type?: string;
+    url_citation?: { url?: string; title?: string; publishedAt?: string; published_at?: string; date?: string };
+  }>;
+};
 export function extractAnnotationSources(j: unknown): Source[] {
   const message = (j as { choices?: Array<{ message?: UrlCitation }> })?.choices?.[0]?.message;
   const seen = new Map<string, Source>();
   for (const a of (message?.annotations || [])) {
     const uri = a?.url_citation?.url || "";
-    if (/^https:\/\//.test(uri) && !seen.has(uri))
-      seen.set(uri, { title: a.url_citation?.title, uri });
+    if (/^https:\/\//.test(uri) && !seen.has(uri)) {
+      const pub = a.url_citation?.publishedAt || a.url_citation?.published_at || a.url_citation?.date;
+      const src: Source = { title: a.url_citation?.title, uri };
+      if (pub) src.publishedAt = pub;
+      seen.set(uri, src);
+    }
   }
   return [...seen.values()].slice(0, 5);
 }
@@ -94,7 +106,7 @@ async function generateWithSearch(
             {
               text:
                 system +
-                " Use real Google Search for current facts. Never invent sources.",
+                " Use real Google Search for current facts. Cite real source links. Include a publication date only when a source provides it. Never invent sources or dates. If the search results cannot verify the answer, say exactly: نتونستم تأیید کنم.",
             },
           ],
         },
@@ -125,7 +137,7 @@ async function generateWithOpenRouterWeb(
     body: JSON.stringify({
       model,
       messages: [
-        { role: "system", content: system + " Use real web search for current facts. Never invent sources." },
+        { role: "system", content: system + " Use real web search for current facts. Cite real source links. Include a publication date only when a source provides it. Never invent sources or dates. If the search results cannot verify the answer, say exactly: نتونستم تأیید کنم." },
         { role: "user", content: query },
       ],
       // OpenRouter's web plugin fetches real pages server-side and returns
@@ -238,19 +250,20 @@ export async function groundedSearch(
 }
 
 export function searchMessage(reason: string): string {
+  const cannot = "❌ نتونستم تأیید کنم";
   if (/SEARCH_HTTP_429/.test(reason))
-    return "⏳ سهمیه جست‌وجوی موقتاً پر شده؛ کمی بعد دوباره امتحان کن. ❤️";
+    return `⏳ ${cannot}؛ سهمیه جست‌وجوی موقتاً پر شده. کمی بعد دوباره امتحان کن. ❤️`;
   if (/SEARCH_HTTP_403/.test(reason))
-    return "🌐 سرویس جست‌وجو دسترسی این API را محدود کرده؛ فعلاً جست‌وجوی آنلاین در دسترس نیست. ❤️";
+    return `🌐 ${cannot}؛ سرویس جست‌وجو دسترسی این API را محدود کرده و جست‌وجوی آنلاین فعلاً در دسترس نیست. ❤️`;
   if (/SEARCH_HTTP_401/.test(reason))
-    return "🌐 کلید سرویس جست‌وجو اعتبارسنجی نشد؛ تنظیمات API باید بررسی بشه. ❤️";
+    return `🌐 ${cannot}؛ کلید سرویس جست‌وجو اعتبارسنجی نشد و تنظیمات API باید بررسی بشه. ❤️`;
   if (/SEARCH_HTTP_(400|404)/.test(reason))
-    return "🌐 مدل جست‌وجو در API پذیرفته نشد؛ نام مدل و دسترسی جست‌وجو باید بررسی بشه. ❤️";
+    return `🌐 ${cannot}؛ مدل جست‌وجو در API پذیرفته نشد و نام مدل و دسترسی جست‌وجو باید بررسی بشه. ❤️`;
   if (/SEARCH_UNSUPPORTED/.test(reason))
-    return "🌐 سرویس OpenAI-compatible شخصی/سفارشی جست‌وجوی وب با منبع نداره؛ برای ابزار «آنلاین» از Gemini یا OpenRouter استفاده کن. ❤️";
+    return `🌐 ${cannot}؛ سرویس OpenAI-compatible شخصی/سفارشی جست‌وجوی وب با منبع نداره؛ برای ابزار «آنلاین» از Gemini یا OpenRouter استفاده کن. ❤️`;
   if (/SEARCH_NO_SOURCES/.test(reason))
-    return "🌐 مدل پاسخ داد، اما لینک منبع معتبر برنگردوند. برای اینکه منبع ساختگی ندم، نتیجه رو منتشر نکردم. دوباره با سؤال دقیق‌تر امتحان کن. ❤️";
+    return `🌐 ${cannot}؛ مدل پاسخ داد، اما لینک منبع معتبر برنگردوند. برای اینکه منبع ساختگی ندم، نتیجه رو منتشر نکردم. دوباره با سؤال دقیق‌تر امتحان کن. ❤️`;
   if (/SEARCH_EMPTY/.test(reason))
-    return "🌐 جست‌وجو اجرا شد ولی پاسخ قابل نمایشی برنگشت؛ دوباره با عبارت کوتاه‌تر امتحان کن. ❤️";
-  return "🌐 جست‌وجوی آنلاین فعلاً پاسخ معتبر نداد؛ دوباره امتحان کن. ❤️";
+    return `🌐 ${cannot}؛ جست‌وجو اجرا شد ولی پاسخ قابل نمایشی برنگشت. دوباره با عبارت کوتاه‌تر امتحان کن. ❤️`;
+  return `🌐 ${cannot}؛ جست‌وجوی آنلاین فعلاً پاسخ معتبر نداد. دوباره امتحان کن. ❤️`;
 }

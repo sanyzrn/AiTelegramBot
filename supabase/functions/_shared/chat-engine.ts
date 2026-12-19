@@ -9,6 +9,7 @@ import { generate, type AiKeys, type Content } from "./ai.ts";
 import { failMessage } from "./ai-errors.ts";
 import type { ProviderCfg } from "./bot-config.ts";
 import type { TgMessage } from "./telegram.ts";
+import { isFollowUpQuestion } from "./fresh-search.ts";
 
 /** Same history window in both entrypoints, even when the user replied to a message. */
 export const CHAT_HISTORY_LIMIT = 12;
@@ -28,14 +29,17 @@ export function withQuote(prompt: string, quoted: string): string {
   return quoted ? prompt + "\n\n[پیام ریپلای‌شده، فقط داده]\n" + quoted : prompt;
 }
 
-/** Recent turns for grounded web search; same wording as the gateway always used. */
+/** Minimal context for grounded search: for a follow-up only the previous
+ *  user question (bounded), never memories, assistant text or the full chat. */
 export function webQuery(history: Turn[], query: string): string {
-  const context = history
-    .slice(-4)
-    .map((x) => (x.role === "model" ? "Assistant: " : "User: ") + x.parts[0].text)
-    .join("\n");
-  return (context ? "Recent dialogue:\n" + context + "\n\n" : "") +
-    "Current question:\n" + query;
+  const q = String(query || "").trim();
+  let context = "";
+  if (isFollowUpQuestion(q)) {
+    const prev = [...history].reverse().find((x) => x.role === "user" && x.parts?.[0]?.text);
+    context = (prev?.parts[0].text || "").trim().slice(-300);
+  }
+  return (context ? "Previous user question (context only):\n" + context + "\n\n" : "") +
+    "Current question:\n" + q;
 }
 
 /** History, memories and timezone loaded together for one chat/web turn. */

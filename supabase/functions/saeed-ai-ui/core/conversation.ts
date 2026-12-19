@@ -22,6 +22,7 @@ import { encodeTimings } from "../../_shared/latency.ts";
 import { react, pickReaction, REACTION_ERROR } from "../../_shared/reactions.ts";
 import { ALREADY_HANDLED_MESSAGE, INTERRUPTED_PLAIN_MESSAGE, classifyAttempt } from "../../_shared/recovery.ts";
 import { maybeAlertAdminFailure } from "../../_shared/error-monitor.ts";
+import { isFreshInfoQuestion, needsSearchFollowUp } from "../../_shared/fresh-search.ts";
 import { answerKeyboardMarkup } from "../../_shared/answer-actions.ts";
 import { maybeCelebrateStreak } from "../../_shared/streak.ts";
 import { rememberAutoFacts } from "../../_shared/auto-memory.ts";
@@ -147,6 +148,12 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
           : Promise.resolve(null),
       ]);
       const { history, memories, timeZone, query } = chatCtx;
+      // Fresh info questions and their short follow-ups use the web tool
+      // automatically, in the same provider and quota path as before.
+      if (
+        pref.pending_tool !== "web" &&
+        (isFreshInfoQuestion(prompt) || needsSearchFollowUp(history, query))
+      ) pref.pending_tool = "web";
       const q = quotaRes.data,
         qe = quotaRes.error;
       if (qe) throw Error("QUOTA");
@@ -198,9 +205,12 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
         if (pref.pending_tool === "web") {
           // The web tool follows the ACTIVE provider (Gemini grounding or the
           // OpenRouter web plugin); it never silently calls the other service.
+          // Search never receives private memories; only the minimal webQuery
+          // context (the previous user question for a follow-up) is sent.
+          const searchSystem = systemPrompt(pref, [], { now: new Date(), timeZone });
           const r = await groundedSearch(
             webQuery(history, query),
-            system,
+            searchSystem,
             s,
             keys,
             fetch,

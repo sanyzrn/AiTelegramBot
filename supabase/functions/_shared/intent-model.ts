@@ -13,7 +13,7 @@ import type { Fetcher } from "./telegram.ts";
 const names = ["chat", "remind", "tasks", "web", "repo", "summarize", "translate", "rewrite", "calc", "email", "ideas", "expenses", "shopping", "briefing", "receipt", "joke", "story", "horoscope", "trivia", "roast", "archive"] as const;
 const allowed = new Set<string>(names);
 // Only phrases that plausibly name a tool trigger the extra classification call.
-const hint = /(?:یاد(?:م|ت|آور)|ریم[ای]ندر|فردا|ساعت|امروز|خبر|قیمت|نرخ|جست|سرچ|آنلاین|بگرد|گوگل|گیت|ریپو|خلاصه|ترجمه|بازنویسی|محاسبه|ایمیل|تسک|وظیفه|ایده|خرج|هزینه|صبح.نامه|شهر\s*من|شهرم|شهر\s*صبح.نامه|آب\s*و\s*هوا|طلا|سکه|دلار|یورو|بورس|مسکن|بیت|نتیجه|امتیاز|برنده|رئیس|چه\s*کسی|remind|tomorrow|search|latest|news|price|weather|today|current|who\s+(?:won|is)|github|summari[sz]e|translate|rewrite|calculate|email|task|expense|shopping|briefing|\/city|رسید|فاکتور|جوک|داستان|قصه|فال|طالع|معما|چیستان|روست|فایل|یادداشت|پیدا\s*کن|قیمت.گذاری)/iu;
+const hint = /(?:یاد(?:م|ت|آور)|ریم[ای]ندر|فردا|ساعت|امروز|خبر|قیمت|نرخ|جست|سرچ|آنلاین|بگرد|گوگل|گیت|ریپو|خلاصه|ترجمه|بازنویسی|محاسبه|ایمیل|تسک|وظیفه|ایده|خرج|هزینه|صبح.نامه|شهر\s*من|شهرم|شهر\s*صبح.نامه|آب\s*و\s*هوا|طلا|سکه|دلار|یورو|بورس|مسکن|بیت|نتیجه|امتیاز|برنده|رئیس|چه\s*کسی|جدید|تازه|آخرین|مدل|نسخه|محصول|عرضه|رونمایی|چطوره|remind|tomorrow|search|latest|news|price|weather|today|current|new|recent|model|who\s+(?:won|is)|github|summari[sz]e|translate|rewrite|calculate|email|task|expense|shopping|briefing|\/city|رسید|فاکتور|جوک|داستان|قصه|فال|طالع|معما|چیستان|روست|فایل|یادداشت|پیدا\s*کن|قیمت.گذاری)/iu;
 /** One shared deadline for both attempts: classification must never stall a reply. */
 export const CLASSIFY_DEADLINE_MS = 2000;
 export const needsClassifier = (input: string) => hint.test(input);

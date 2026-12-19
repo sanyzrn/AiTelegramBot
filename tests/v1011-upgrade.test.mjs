@@ -26,8 +26,11 @@ test('shared chat engine uses one history window, quote format, web context and 
     { role: 'model', body: 'جواب قبلی' },
   ]);
   const query = webQuery(history, 'قیمت دلار؟');
-  assert.match(query, /Recent dialogue:\nUser: سؤال قبلی\nAssistant: جواب قبلی/);
-  assert.match(query, /Current question:\nقیمت دلار؟/);
+  assert.equal(query, 'Current question:\nقیمت دلار؟', 'a standalone fresh question sends no chat history');
+  const follow = webQuery(history, 'مثلاً یکی رو بگو');
+  assert.match(follow, /Previous user question \(context only\):\nسؤال قبلی/);
+  assert.doesNotMatch(follow, /جواب قبلی/, 'assistant text is not sent to search');
+  assert.match(follow, /Current question:\nمثلاً یکی رو بگو/);
   assert.equal(webQuery([], 'تنها'), 'Current question:\nتنها');
 
   assert.equal(
