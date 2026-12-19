@@ -53,6 +53,7 @@ import { saveTasks, scheduleRealTimer, setReminder } from "./life.ts";
 import { maybeAlertAdminFailure } from "../../_shared/error-monitor.ts";
 import { answerKeyboardMarkup, answerTransformPrompt, type AnswerMode } from "../../_shared/answer-actions.ts";
 import { maybeCelebrateStreak } from "../../_shared/streak.ts";
+import { rememberAutoFacts } from "../../_shared/auto-memory.ts";
 import {
   checkUsage,
   claimUsageWarning,
@@ -533,6 +534,11 @@ async function work(
         userTimeZone(db, id),
       ]);
     const system = systemPrompt(p, memories, { now: new Date(), timeZone });
+    // Everyday facts from plain chat (family names, interests) are saved in the
+    // background and already feed the next reply through the system prompt.
+    const autoMemory = plainTextChat && tool === "chat"
+      ? rememberAutoFacts(db, id, prompt)
+      : Promise.resolve([]);
     // Web and chat build their user turn the same way as the gateway.
     const query = chatCtx?.query || input;
     if (plainTextChat && tool === "web") input = webQuery(history, query);
@@ -630,8 +636,9 @@ async function work(
         await send(chat, usageWarningMessage(usageGuard));
       } catch { /* warning is best-effort */ }
     }
+    await autoMemory.catch(() => {});
     await maybeCelebrateStreak(db, id, (text) => send(chat, text)).catch(() => {});
-    setFinalReaction(update, pickReaction({ tool, prompt, ok: true }));
+    setFinalReaction(update, pickReaction({ tool, prompt, ok: true, now: new Date(), timeZone }));
   } catch (e) {
     const reason = e instanceof Error ? e.message : "ERROR";
     console.error("WORK", reason);

@@ -59,7 +59,7 @@ export async function renderMemories(c: LifeContext, id: number, chat: number, m
     chat_id: chat,
     text: items.length
       ? "🧠 چیزهایی که خواستی یادم بمونه:\n" + items.map((x: { fact: string }) => `▫️ ${x.fact}`).join("\n") +
-        "\n\nفقط وقتی خودت بگی «یادت باشه …» چیزی اینجا ذخیره می‌شه."
+        "\n\nاز گفتگوها هم چیزهای مهم (مثل اسم فرزند و علاقه‌ها) خودکار ذخیره می‌شن؛ هر کدوم رو نخواستی پاکش کن."
       : "🧠 هنوز چیزی ازت یادم نیست. بگو «یادت باشه من قهوه بدون شکر دوست دارم» تا توی جواب‌هام در نظرش بگیرم.",
     ...(rows.length ? { reply_markup: { inline_keyboard: rows } } : {}),
   }, messageId);

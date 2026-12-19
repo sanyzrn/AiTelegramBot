@@ -5,6 +5,14 @@
 
 # Nexa · Telegram bot
 
+## v10.14.0 reminder tones, smart memory, varied reactions and week calendar
+
+- **Tone-aware reminders.** `_shared/reminder-tone.ts` classifies each reminder note: meetings, exams and doctor appointments get a serious message; sport and walking get a motivational message; medicine gets a kind message; everything else keeps the classic «⏰ یادآور: …». The dispatcher sends the matching text.
+- **Smart automatic memory (no schema change).** `_shared/auto-memory.ts` extracts family names («اسم دخترم سارا هست» / «My son's name is Ali») and interests/dislikes («من فوتبال دوست دارم») from normal chat with deterministic patterns, saves them to the existing `saeed_ai_memories` table (max 30, deduplicated, no AI call) and later replies use them through the system prompt. They appear in «حافظه‌هام» and in the Mini App memory card, where each fact can be deleted.
+- **More varied reactions.** `pickReaction` now adds 🎉 for happy or congratulation messages, 🌚 at night and 🤗 in the morning (Telegram rejects ☕ and 🌙 in `setMessageReaction`, so the nearest allowed emoji is used). It receives the user's time zone from both chat paths.
+- **«نکسا، اینو یادم باشه» and the week calendar.** The remember phrase also accepts «اینو یادم باشه» (with or without a replied message, forwarded from the gateway). «تقویم هفته» / «📅 تقویم هفته» shows reminders and dated/open tasks side by side for the next seven days and warns «هفتهٔ شلوغی داری» at five or more items.
+- **Health flags:** `v10_14_reminder_tone`, `v10_14_auto_memory`, `v10_14_reactions`, `v10_14_calendar`. No migration or `telegram_bot_config` key change.
+
 ## v10.13.0 personality modes, streaks and shorter/longer buttons
 
 - **Selectable personality modes.** Users can type «حالت شاعر»، «حالت طنز»، «حالت مربی» (coach)، «حالت رسمی»، «حالت عاشقانه»، «حالت خلاق» or «حالت عادی» (in the gateway or processor). The command maps to the existing `tone` preference — no schema change — and replies with a short confirmation. Aliases and guides live in `_shared/persona.ts`; the existing tone guides in `_shared/tone.ts` give each mode its voice.

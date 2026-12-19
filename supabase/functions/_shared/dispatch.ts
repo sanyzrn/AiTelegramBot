@@ -13,6 +13,7 @@ import { formatLocalTime, localDay, localParts, safeTimeZone, startOfLocalDay } 
 import { marketTriggered, rainLikely } from "./life-watchers.ts";
 import { buildWeekly } from "./life-weekly.ts";
 import { runSweep, shouldSweep } from "./sweep.ts";
+import { formatReminder } from "./reminder-tone.ts";
 
 export type DispatchDeps = {
   // deno-lint-ignore no-explicit-any
@@ -100,7 +101,7 @@ export async function dispatchReminders(deps: DispatchDeps, cache: Cache = tickC
       console.error("REMINDER_NEXT", r.id, e instanceof Error ? e.message : "UNKNOWN");
     }
     try {
-      await deps.send(Number(r.telegram_chat_id), `⏰ یادآور: ${r.note}`, Number(r.id));
+      await deps.send(Number(r.telegram_chat_id), formatReminder(String(r.note)), Number(r.id));
     } catch (e) {
       failed++;
       const reason = e instanceof Error ? e.message.slice(0, 100) : "UNKNOWN";

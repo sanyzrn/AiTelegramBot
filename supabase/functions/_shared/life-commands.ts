@@ -22,7 +22,8 @@ export const RX = {
   timezoneSet: /^(?:\/timezone\s+(.+)|منطقه\s+زمانی(?:\s+من)?\s*(?:[:：]\s*|(?:رو|را)\s+(?:بذار|بگذار|تنظیم\s*کن)\s+)?(.+))$/iu,
   weekly: /^(?:\/weekly|خلاصه(?:\s+ی)?\s+هفته(?:\s*(?:م|ام|‌ام))?(?:\s+(?:روشن|خاموش|فعال|غیرفعال))?)$/iu,
   pomodoro: /^(?:\/pomodoro(?:\s+([0-9۰-۹]))?|پومودورو(?:\s+([0-9۰-۹]))?(?:\s+(?:شروع|بذار|بزن))?)$/iu,
-  memoryAdd: /^(?:(?:نکسا|Nexa|سعید)[،,]?\s*)?(?:یادت\s*(?:باشه|بمونه)|به\s*خاطر\s*بسپار|remember\s+that)\s+(?:که\s+)?([\s\S]{3,300})$/iu,
+  memoryAdd: /^(?:(?:نکسا|Nexa|سعید)[،,]?\s*)?(?:(?:یادت\s*(?:باشه|بمونه)|به\s*خاطر\s*بسپار|remember\s+that)|(?:اینو|این\s+رو|این\s+را)\s+یادم\s*(?:باشه|بمونه))\s*[:：]?\s*(?:که\s+)?([\s\S]{3,300})$/iu,
+  calendar: /^(?:\/calendar|\/agenda|تقویم(?:\s+هفته)?|برنامه(?:‌|\s)*(?:هفته|این\s*هفته|هفتگی|روز|امروز)|هفته(?:‌|\s)*من)$/iu,
   memoryList: /^(?:\/memories|حافظه(?:‌|\s)*(?:هام|ی\s+من|من)|چی\s+(?:از\s+من\s+)?یادته[?؟]?)$/iu,
   memoryClear: /^(?:\/memories\s+clear|(?:همه(?:\s+ی)?\s+)?حافظه(?:‌|\s)*ها(?:مو|م\s+رو|ی\s+من\s+رو)?\s+پاک\s+کن)$/iu,
   watchersList: /^(?:\/alerts|هشدار(?:‌|\s)*هام|هشدارهای\s+من)$/iu,
@@ -33,6 +34,8 @@ export const RX = {
 export const SPEAK = /^(?:\/speak|🔊|بخونش|بلند\s+بخون(?:ش)?|برام\s+بخون(?:ش)?|صوتیش\s+کن)$/iu;
 /** Full-history Markdown export. */
 export const EXPORT_ALL = /^(?:\/md\s+all|\/md_all|خروجی\s+کامل)$/iu;
+/** «نکسا، اینو یادم باشه» on a replied message: remember that message as a fact. */
+export const REMEMBER_THIS = /^(?:(?:نکسا|Nexa|سعید)[،,]?\s*)?(?:اینو|این\s+رو|این\s+را)\s+یادم\s*(?:باشه|بمونه)\s*[!؟.]*$/iu;
 /** Reply-translate shortcut on any replied text. */
 export const REPLY_TRANSLATE = /^(?:ترجمه|ترجمه[‌\s]*(?:ش|اش)?\s*کن|translate)$/iu;
 

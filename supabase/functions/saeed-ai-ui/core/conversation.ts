@@ -24,6 +24,7 @@ import { ALREADY_HANDLED_MESSAGE, INTERRUPTED_PLAIN_MESSAGE, classifyAttempt } f
 import { maybeAlertAdminFailure } from "../../_shared/error-monitor.ts";
 import { answerKeyboardMarkup } from "../../_shared/answer-actions.ts";
 import { maybeCelebrateStreak } from "../../_shared/streak.ts";
+import { rememberAutoFacts } from "../../_shared/auto-memory.ts";
 import {
   checkUsage,
   claimUsageWarning,
@@ -177,8 +178,12 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
         return;
       }
       reserved = true;
-      // Same system prompt as the processor; explicit memories and the local
-      // date/time are included so the model never guesses them.
+      // Same system prompt as the processor; known memories and the local
+      // date/time are included so the model never guesses them. Everyday facts
+      // (family names, interests) are saved in the background for later replies.
+      const autoMemory = pref.pending_tool === "chat"
+        ? rememberAutoFacts(db, id, prompt)
+        : Promise.resolve([]);
       const system = systemPrompt(pref, memories, { now: new Date(), timeZone });
       let answer = "",
         usage = {} as { input?: number | null; output?: number | null };
@@ -284,11 +289,14 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
           await send(chatId, usageWarningMessage(guard));
         } catch { /* warning is best-effort */ }
       }
+      await autoMemory.catch(() => {});
       await maybeCelebrateStreak(db, id, (text) => send(chatId, text)).catch(() => {});
       await react(tg, chatId, m.message_id, pickReaction({
         tool: pref.pending_tool === "web" ? "web" : "chat",
         prompt,
         ok: true,
+        now: new Date(),
+        timeZone,
       }));
     } catch (e) {
       const reason = e instanceof Error ? e.message : "UNKNOWN";

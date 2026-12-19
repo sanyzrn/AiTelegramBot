@@ -293,6 +293,10 @@ Deno.serve(async (req) => {
       v10_13_persona: true,
       v10_13_streak: true,
       v10_13_answer_actions: true,
+      v10_14_reminder_tone: true,
+      v10_14_auto_memory: true,
+      v10_14_reactions: true,
+      v10_14_calendar: true,
     });
   const secretOk = async () => ready() && equal(req.headers.get("X-Telegram-Bot-Api-Secret-Token") || "", await hook());
   // Diagnostics and webhook setup are privileged: only a caller that already

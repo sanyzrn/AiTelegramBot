@@ -7,6 +7,7 @@ import {
 } from "./life-shopping.ts";
 import { listReminders, reminderCallback, startPomodoro } from "./life-reminders.ts";
 import { addMemory, clearMemories, memoryCallback, renderMemories } from "./life-memories.ts";
+import { renderCalendar } from "./life-calendar.ts";
 import { addWatcher, listWatchers, watcherCallback } from "./life-watchers.ts";
 import { weeklyCommand } from "./life-weekly.ts";
 import { receiptCallback } from "./receipt.ts";
@@ -243,6 +244,10 @@ export async function handleLifeMessage(c: LifeContext, id: number, chat: number
   }
   if (RX.weekly.test(msg)) {
     await weeklyCommand(c, id, chat, msg);
+    return true;
+  }
+  if (RX.calendar.test(msg)) {
+    await renderCalendar(c, id, chat);
     return true;
   }
   if (RX.memoryClear.test(msg)) {

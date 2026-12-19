@@ -84,7 +84,7 @@ export function systemPrompt(p: PromptPrefs, memories: string[] = [], ctx: Promp
     "For health, legal or financial questions give useful general guidance and suggest a professional when stakes are high. Be kind and calm with users in distress.",
     currentMoment(ctx),
     facts.length
-      ? "Facts the user explicitly asked you to keep in mind (use them only when relevant, never recite them unprompted):\n- " + facts.join("\n- ")
+      ? "Known facts about the user (use them only when relevant, never recite them unprompted):\n- " + facts.join("\n- ")
       : "",
   ].filter(Boolean).join("\n");
 }

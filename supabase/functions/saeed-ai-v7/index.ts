@@ -4,7 +4,7 @@ import { selectToolIntent } from "../_shared/intent-model.ts";
 import { checkAccess } from "../_shared/access.ts";
 import { failMessage } from "../_shared/ai-errors.ts";
 import { handleLifeMessage, handleLifeCallback, recordExpenses, setPendingExpenses } from "../_shared/life.ts";
-import { EXPORT_ALL, REPLY_TRANSLATE, SPEAK } from "../_shared/life-commands.ts";
+import { EXPORT_ALL, REMEMBER_THIS, REPLY_TRANSLATE, SPEAK } from "../_shared/life-commands.ts";
 import { ASKS_FOR_RECEIPT, mediaTool } from "../_shared/media-intent.ts";
 import { calculateExact } from "../_shared/calculator.ts";
 import { parseTimerRequest, normalizeTimerDigits } from "../_shared/timer.ts";
@@ -95,8 +95,8 @@ async function message(original: TgMessage, update: number) {
   let m = original;
   const id = m.from.id,
     chat = m.chat.id,
-    text = (m.text || "").trim(),
     p = await pref(id);
+  let text = (m.text || "").trim();
   // Resolve the per-user AI context at most once per update: the intent
   // classifier, reminder/task parsing and work execution all share it.
   let cachedAi: UserAiContext | undefined;
@@ -107,6 +107,14 @@ async function message(original: TgMessage, update: number) {
   if (text && !text.startsWith("/") && !SPEAK.test(text) && (replied?.photo?.length || replied?.document))
     m = { ...m, text: "", caption: text, photo: replied.photo || null, document: replied.document || null, reply_to_message: null };
   if (m.photo || m.document) return mediaMessage(m, update, p);
+  // «نکسا، اینو یادم باشه» as a reply remembers the replied message as a fact.
+  if (text && REMEMBER_THIS.test(text)) {
+    const remembered = (m.reply_to_message?.text || m.reply_to_message?.caption || "").trim();
+    if (remembered) {
+      text = `نکسا، اینو یادم باشه: ${remembered.slice(0, 300)}`;
+      m = { ...m, text, reply_to_message: null };
+    }
+  }
   const persona = text ? detectPersonaCommand(text) : null;
   if (persona) {
     await save(id, { tone: persona.tone });
@@ -338,6 +346,10 @@ Deno.serve(async (req) => {
       v10_13_persona: true,
       v10_13_streak: true,
       v10_13_answer_actions: true,
+      v10_14_reminder_tone: true,
+      v10_14_auto_memory: true,
+      v10_14_reactions: true,
+      v10_14_calendar: true,
       v10_9_progressive_replies: true,
     });
   // Diagnostics are privileged: they require the same secret as Telegram updates.
