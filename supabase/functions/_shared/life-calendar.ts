@@ -56,8 +56,9 @@ export function buildAgenda(
       if (inWeek.has(day)) {
         byDay.get(day)!.push({ time: formatLocalTime(due, tz), line: `✅ ${text}` });
         busy++;
-        continue;
       }
+      // A dated task outside this 7-day window is not an undated task.
+      continue;
     }
     undated.push(text);
   }

@@ -29,6 +29,8 @@ import {
   checkUsage,
   claimUsageWarning,
   usageLimitMessage,
+  usageUnavailableMessage,
+  usageUnavailableSnapshot,
   usageWarningMessage,
 } from "../../_shared/usage.ts";
 
@@ -137,7 +139,7 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
         !aiContext.personal && !admin(id)
           ? checkUsage(db, id).catch((usageError) => {
             console.error("USAGE_CHECK", String(usageError).slice(0, 80));
-            return null;
+            return usageUnavailableSnapshot();
           })
           : Promise.resolve(null),
       ]);
@@ -168,12 +170,12 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
             provider: s.provider,
             model: s[s.provider],
             status: "unavailable",
-            error_code: "USAGE_LIMIT",
+            error_code: guard.unavailable ? "USAGE_READ" : "USAGE_LIMIT",
             updated_at: new Date().toISOString(),
           },
           { onConflict: "telegram_update_id" },
         );
-        await send(chatId, usageLimitMessage(guard));
+        await send(chatId, guard.unavailable ? usageUnavailableMessage() : usageLimitMessage(guard));
         await react(tg, chatId, m.message_id, REACTION_ERROR);
         return;
       }

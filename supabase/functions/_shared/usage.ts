@@ -104,6 +104,7 @@ export type UsageSnapshot = {
   allowed: boolean;
   warning: boolean;
   exempt: boolean;
+  unavailable: boolean;
 };
 
 /** Pure snapshot from rows already scoped to one user and one Tehran day. */
@@ -163,6 +164,29 @@ export function usageSnapshot(
     allowed,
     warning: !exempt && allowed && ratio >= 0.8,
     exempt,
+    unavailable: false,
+  };
+}
+
+/** Snapshot for a failed usage read: never treated as zero usage. */
+export function usageUnavailableSnapshot(now = Date.now()): UsageSnapshot {
+  const day = localDay(new Date(now), "Asia/Tehran");
+  const policy = usagePolicy();
+  return {
+    day,
+    tokens: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    costUsd: 0,
+    tokenLimit: policy.tokenLimit,
+    costLimitUsd: policy.costLimitUsd,
+    tokenRatio: 0,
+    costRatio: 0,
+    ratio: 0,
+    allowed: false,
+    warning: false,
+    exempt: false,
+    unavailable: true,
   };
 }
 
@@ -183,7 +207,7 @@ export async function readDailyUsage(
     .limit(5000);
   if (error) {
     console.error("USAGE_READ", error.code);
-    return [];
+    throw Error("USAGE_READ");
   }
   return (data || []) as UsageRow[];
 }
@@ -205,7 +229,13 @@ export async function checkUsage(
   if (opts.personal || opts.admin) {
     return usageSnapshot([], { now, prices: opts.prices, exempt: true });
   }
-  const rows = await readDailyUsage(db, id, now);
+  let rows: UsageRow[];
+  try {
+    rows = await readDailyUsage(db, id, now);
+  } catch (usageError) {
+    console.error("USAGE_CHECK", usageError instanceof Error ? usageError.message.slice(0, 80) : "ERR");
+    return usageUnavailableSnapshot(now);
+  }
   return usageSnapshot(rows, { now, prices: opts.prices });
 }
 
@@ -230,6 +260,14 @@ export function claimUsageWarning(userId: number, day: string): boolean {
   if (warned.has(key)) return false;
   warned.add(key);
   return true;
+}
+
+/** Temporary message when usage cannot be read: no paid request is started. */
+export function usageUnavailableMessage(): string {
+  return (
+    "⚠️ الان نمی‌تونم آمار مصرف امروزت رو بخونم؛ برای اینکه چیزی از سهمیه‌ات کم نشه، " +
+    "درخواست رو شروع نکردم. چند لحظه بعد دوباره امتحان کن. 🙏"
+  );
 }
 
 /** Short warning sent once when usage crosses 80% of the daily cap. */

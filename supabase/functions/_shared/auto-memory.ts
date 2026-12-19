@@ -43,7 +43,9 @@ const BAD_NAMES = new Set([
 ]);
 
 const QUESTION = /[?؟]|(?:چیه|چیست|چرا|چطور|کیه|چقدر|کجا|آیا)/u;
-const NO_MEMORY = /(?:فراموش\s*کن|ذخیره\s*نکن|یادم\s*نباشه|به\s*حافظه\s*نسپار|forget\s+(?:this|that))/iu;
+const NO_MEMORY = /(?:فراموش\s*کن|(?:ذخیره|ثبت|سیو|اسِیو|حفظ|اضافه)\s*نکن|یادم\s*نباشه|به\s*حافظه\s*نسپار|forget\s+(?:this|that)|(?:don'?t|do\s+not)\s+(?:save|remember|store))/iu;
+/** Quotes and examples are content the user is talking about, not facts about them. */
+const QUOTED_OR_EXAMPLE = /«[^»]+»|"[^"]+"|“[^”]+”|‘[^’]+’|(?:^|\n)\s*>|(?:مثلاً|مثلا|مثال|برای\s*مثال|به\s*عنوان\s*مثال|برای\s*نمونه|for\s+example|for\s+instance|e\.g\.)/iu;
 const OWN_COMMAND = /^(?:\/|یادت\s*(?:باشه|بمونه)|حافظه|به\s*خاطر\s*بسپار|remember\s+that)/iu;
 const VERB_START = /^(?:برم|بخورم|ببینم|بخوابم|بخرم|باشم|بشوم|بکنم|کنم|بدم|بگیرم|بگم|بزنم|بشنوم|بخونم|بفهمم|ببینمت|بخندم|برقصم|بگردم|بپزم|بشورم|بشینم|پاشم)/u;
 const SELF_OBJECT = /^(?:تو|شما|من|منم|نکسا|nexa|خودت|همه|هیچی|هیچکس|این|اون|you|me|him|her|them|it)$/iu;
@@ -113,6 +115,9 @@ export function extractAutoFacts(text: string): string[] {
   const raw = String(text || "").trim();
   if (raw.length < 4 || raw.length > 800) return [];
   if (OWN_COMMAND.test(raw) || NO_MEMORY.test(raw)) return [];
+  // Check for a question on the raw text, before splitting or stripping ?/؟.
+  if (QUESTION.test(raw)) return [];
+  if (QUOTED_OR_EXAMPLE.test(raw)) return [];
   const facts: string[] = [];
   for (const segment of raw.split(/[\n.!؟?]+/u).map((s) => s.trim()).filter(Boolean)) {
     if (QUESTION.test(segment)) continue;

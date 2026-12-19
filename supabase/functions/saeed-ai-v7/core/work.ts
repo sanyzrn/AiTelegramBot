@@ -66,6 +66,8 @@ import {
   checkUsage,
   claimUsageWarning,
   usageLimitMessage,
+  usageUnavailableMessage,
+  usageUnavailableSnapshot,
   usageWarningMessage,
   type UsageSnapshot,
 } from "../../_shared/usage.ts";
@@ -202,7 +204,7 @@ export async function startWork(
   const guard = !userAi.personal && !admin(id)
     ? checkUsage(db, id).catch((usageError) => {
       console.error("USAGE_CHECK", String(usageError).slice(0, 80));
-      return null;
+      return usageUnavailableSnapshot();
     })
     : Promise.resolve(null);
   const { data: row, error } = await db
@@ -241,8 +243,8 @@ export async function startWork(
   if (usageGuard && !usageGuard.allowed) {
     await db.from("telegram_chat_messages").delete().eq("id", row.id);
     await refund(update);
-    await metric(update, id, s, "unavailable", {}, "USAGE_LIMIT");
-    await send(chat, usageLimitMessage(usageGuard));
+    await metric(update, id, s, "unavailable", {}, usageGuard.unavailable ? "USAGE_READ" : "USAGE_LIMIT");
+    await send(chat, usageGuard.unavailable ? usageUnavailableMessage() : usageLimitMessage(usageGuard));
     return;
   }
   const source = {
@@ -777,20 +779,18 @@ export async function transformAnswer(
   if (aerr) throw Error("TRANSFORM_READ");
   const previous = String(arow?.body || "").trim();
   if (!previous) return send(chat, "⚠️ متن پاسخ قبلی رو پیدا نکردم؛ سؤالت رو دوباره بفرست.");
-  if (!(await charge(id, chat, update))) return;
   const [userAi, p] = await Promise.all([userCfg(id), pref(id)]);
   const s = userAi.config;
   const guard = await checkUsage(db, id, { personal: userAi.personal, admin: admin(id) }).catch((usageError) => {
     console.error("USAGE_CHECK", String(usageError).slice(0, 80));
-    return null;
+    return usageUnavailableSnapshot();
   });
   if (guard && !guard.allowed) {
-    if (Number.isSafeInteger(update) && update > 0) {
-      await refund(update);
-      await metric(update, id, s, "unavailable", {}, "USAGE_LIMIT");
-    }
-    return send(chat, usageLimitMessage(guard));
+    if (Number.isSafeInteger(update) && update > 0)
+      await metric(update, id, s, "unavailable", {}, guard.unavailable ? "USAGE_READ" : "USAGE_LIMIT");
+    return send(chat, guard.unavailable ? usageUnavailableMessage() : usageLimitMessage(guard));
   }
+  if (!(await charge(id, chat, update))) return;
   try {
     tg("sendChatAction", { chat_id: chat, action: "typing" }).catch(() => {});
     const [memories, timeZone] = await Promise.all([loadMemories(db, id), userTimeZone(db, id)]);
@@ -849,18 +849,16 @@ export async function speak(id: number, chat: number, update: number, repliedTex
   if (s.provider !== "gemini" || !geminiKey) {
     return send(chat, failMessage("TTS_PROVIDER", s));
   }
-  if (!(await charge(id, chat, update))) return;
   const guard = await checkUsage(db, id, { personal: userAi.personal, admin: admin(id) }).catch((usageError) => {
     console.error("USAGE_CHECK", String(usageError).slice(0, 80));
-    return null;
+    return usageUnavailableSnapshot();
   });
   if (guard && !guard.allowed) {
-    if (Number.isSafeInteger(update) && update > 0) {
-      await refund(update);
-      await metric(update, id, s, "unavailable", {}, "USAGE_LIMIT");
-    }
-    return send(chat, usageLimitMessage(guard));
+    if (Number.isSafeInteger(update) && update > 0)
+      await metric(update, id, s, "unavailable", {}, guard.unavailable ? "USAGE_READ" : "USAGE_LIMIT");
+    return send(chat, guard.unavailable ? usageUnavailableMessage() : usageLimitMessage(guard));
   }
+  if (!(await charge(id, chat, update))) return;
   try {
     tg("sendChatAction", { chat_id: chat, action: "record_voice" }).catch(() => {});
     const { mp3, seconds } = await synthesize(text, geminiKey, { model: TTS_MODEL || undefined });
