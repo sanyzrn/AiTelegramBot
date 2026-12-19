@@ -1,13 +1,16 @@
 /** Pure Telegram menu definitions shared by the gateway and the processor; no imports. */
+/** The four user-facing tones. Stored keys stay within the existing DB check
+ *  (friendly/romantic/formal/creative); legacy keys map via toneLabel(). */
 export const TONES: Record<string, string> = {
-    friendly: "😊 دوستانه",
-    formal: "👔 رسمی",
-    romantic: "❤️ عاشقانه",
-    professional: "🎯 تخصصی",
-    creative: "🎨 خلاق",
-    witty: "😄 شوخ‌طبع",
-    mystic: "🪷 عارفانه",
+    friendly: "😄 شوخ، بازیگوش و خلاق",
+    romantic: "❤️ عاشقانه و صمیمی",
+    formal: "👔 رسمی و تخصصی",
+    creative: "😤 بداخلاق و بی‌ادب",
   },
+  /** Label for a saved tone value, including older aliases. */
+  toneLabel = (tone: string): string =>
+    TONES[tone] ||
+    (tone === "professional" ? TONES.formal : tone === "mystic" ? TONES.romantic : TONES.friendly),
   SIZES: Record<string, string> = { short: "⚡ کوتاه", balanced: "📏 متعادل", detailed: "📚 مفصل" },
   LANG: Record<string, string> = { fa: "🇮🇷 فارسی", en: "🇬🇧 انگلیسی", auto: "🌐 خودکار" },
   TOOLS: Record<string, string> = {
@@ -79,8 +82,9 @@ export const MENU: Record<string, string[][]> = {
   ],
   fun: [
     ["🔮 طالع", "🧠 تست هوش"],
-    ["📖 داستان", "😂 جوک"],
-    ["🔥 روست"],
+    ["📖 داستان", "😂 جوک", "🔥 روست"],
+    ["🎯 حدس کلمه", "🎬 حدس فیلم"],
+    ["❓ ۲۱ سؤال"],
     ["🧰 ابزارها", "🏠 خانه"],
   ],
   tasks: [["🗑 پاک‌کردن تسک‌ها"], ["🗂 روزمره", "🏠 خانه"]],
@@ -92,10 +96,10 @@ export const MENU: Record<string, string[][]> = {
     ["🏠 خانه"],
   ],
   tones: [
-    ["😊 دوستانه", "👔 رسمی"],
-    ["❤️ عاشقانه", "🎯 تخصصی"],
-    ["🎨 خلاق", "😄 شوخ‌طبع"],
-    ["🪷 عارفانه"],
+    ["😄 شوخ، بازیگوش و خلاق"],
+    ["❤️ عاشقانه و صمیمی"],
+    ["👔 رسمی و تخصصی"],
+    ["😤 بداخلاق و بی‌ادب"],
     ["⚙️ تنظیمات", "🏠 خانه"],
   ],
   length: [["⚡ کوتاه", "📏 متعادل"], ["📚 مفصل"], ["⚙️ تنظیمات", "🏠 خانه"]],
@@ -110,6 +114,7 @@ export const MENU: Record<string, string[][]> = {
     ["👥 کاربران", "🤖 مدل‌ها"],
     ["📊 سهمیه روزانه", "📈 آمار و خطاها"],
     ["🔎 جست‌وجوی چت"],
+    ["📢 پیام همگانی"],
     ["⚙️ تنظیمات", "🏠 خانه"],
   ],
   users: [

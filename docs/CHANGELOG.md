@@ -5,6 +5,15 @@
 
 # Nexa · Telegram bot
 
+## v10.15.0 admin broadcast, short text games, fresh fun, four tones and answer format
+
+- **Admin broadcast (no schema change).** The admin sends one message to every enabled user (plus the admin) with `/broadcast متن پیام` or the «📢 پیام همگانی» button in the admin panel. `_shared/broadcast.ts` reads the existing `telegram_bot_user_access` table, deduplicates recipients, sends with the shared Telegram transport and reports sent/failed counts.
+- **Short text games with buttons.** «🎯 حدس کلمه» و «🎬 حدس فیلم» و «❓ ۲۱ سؤال» (buttons in the fun page or typed phrases). `_shared/fun-games.ts` generates fresh Persian content with the active provider AI (minified JSON), falls back to a rich offline bank when AI is unavailable, removes wrong options in place, reveals the answer, celebrates correct guesses and offers the next game. State is stored as a `FUNGAME:` JSON row in the existing `telegram_chat_messages` table under a fixed negative chat id (no schema change); games expire automatically with the 15-minute chat retention.
+- **Fresh fun with anti-repeat and fallback.** `_shared/fun.ts` moves the fun prompts out of `work.ts`, injects the user's recent fun answers and a variation seed so the AI never repeats a riddle/joke/story, detects duplicate answers, and falls back to offline banks (riddles, jokes, micro-stories, horoscopes, roasts) when the model is down or repeats itself. «تست هوش» keeps the spoiler answer flow.
+- **Answer format review.** `_shared/delivery.ts` now understands both ``` and ~~~ code fences and turns the whole answer into a copyable `<pre>` block when the user explicitly asks for a «قابل کپی» output; summaries/translations/emails and fenced code keep their existing copyable blocks.
+- **Four tones instead of seven.** «😄 شوخ، بازیگوش و خلاق» (default) · «❤️ عاشقانه و صمیمی» · «👔 رسمی و تخصصی» · «😤 بداخلاق و بی‌ادب». Each has a detailed, professional prompt guide with clear safety limits; legacy saved values (witty/creative/mystic/professional) normalize to the nearest new voice without any schema or constraint change. Persona commands («حالت شوخ»، «حالت رسمی»، «حالت بداخلاق»، …) and the profile/settings labels follow the same four tones.
+- **Health flags:** `v10_15_broadcast`, `v10_15_games`, `v10_15_fun_fresh`, `v10_15_answer_format`, `v10_15_four_tones` on both entrypoints. No migration, no `SCHEMA_VERSION` change.
+
 ## v10.14.0 reminder tones, smart memory, varied reactions and week calendar
 
 - **Tone-aware reminders.** `_shared/reminder-tone.ts` classifies each reminder note: meetings, exams and doctor appointments get a serious message; sport and walking get a motivational message; medicine gets a kind message; everything else keeps the classic «⏰ یادآور: …». The dispatcher sends the matching text.

@@ -12,5 +12,6 @@ export {
   allButtons,
   keyboard,
   rows,
+  toneLabel,
 } from "../../_shared/menu.ts";
 export { toneGuide } from "../../_shared/tone.ts";

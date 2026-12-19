@@ -12,7 +12,10 @@ import { react, REACTION_ERROR } from "../_shared/reactions.ts";
 import { takeFinalReaction } from "./core/reaction.ts";
 import { equal, hook, send, tg } from "./core/transport.ts";
 import { ACCESS, WEBAPP_URL, admin, db, ready, reply } from "./core/state.ts";
-import { adminInput, exportAll, exportMd, pref, save, stats, userCfg, type Pref } from "./core/admin.ts";
+import { adminInput, broadcast, exportAll, exportMd, pref, save, stats, userCfg, type Pref } from "./core/admin.ts";
+import { handleFunCallback, startFunGame } from "./core/fun.ts";
+import { detectFunGame } from "../_shared/fun.ts";
+import type { GameKind } from "../_shared/fun-games.ts";
 import type { UserAiContext } from "../_shared/user-ai.ts";
 import { charge, retry, speak, startWork, transformAnswer } from "./core/work.ts";
 import { detectPersonaCommand, personaAppliedMessage } from "../_shared/persona.ts";
@@ -33,6 +36,11 @@ async function callbacks(c: NonNullable<TgUpdate["callback_query"]>, update: num
     chat = c.message.chat.id,
     a = c.data || "";
   // The gateway already answered the callback query; a second answer always fails.
+  // Short game buttons (fg:*) are handled before any generic markup removal.
+  if (a.startsWith("fg:")) {
+    await handleFunCallback(id, chat, a, c.message.message_id, update);
+    return;
+  }
   // Keep life-action buttons until the original list is edited with fresh state.
   if (await handleLifeCallback(life(c.from), id, chat, a, c.message.message_id)) return;
   try {
@@ -135,6 +143,11 @@ async function message(original: TgMessage, update: number) {
     return admin(id)
       ? show(id, chat, "admin")
       : send(chat, "🔒 این بخش مخصوص مدیر باته. 😉");
+  const broadcastCmd = /^\/broadcast(?:@\w+)?(?:\s+([\s\S]*))?$/i.exec(text);
+  if (broadcastCmd) {
+    if (!admin(id)) return send(chat, "🔒 این بخش مخصوص مدیر باته. 😉");
+    return broadcast(id, chat, broadcastCmd[1] || "");
+  }
   if (/^\/(stats|model)(?:@\w+)?$/.test(text))
     return admin(id)
       ? text.startsWith("/stats")
@@ -195,6 +208,14 @@ async function message(original: TgMessage, update: number) {
     "🔥 روست": "roast",
   } as Record<string, string>)[text];
   if (funTap) return startWork(m, update, funTap, "", null, { p });
+  const gameTap: Record<string, GameKind> = {
+    "🎯 حدس کلمه": "word",
+    "🎬 حدس فیلم": "movie",
+    "❓ ۲۱ سؤال": "twenty",
+  };
+  if (gameTap[text]) return startFunGame(id, chat, gameTap[text], update);
+  const typedGame = detectFunGame(text);
+  if (typedGame) return startFunGame(id, chat, typedGame, update);
   if (await navigate(id, chat, text, p)) return;
   // Persian-digit input is the norm here; «انجام شد ۳» must work like «انجام شد 3».
   const doneM = /^انجام\s*شد\s*([۰-۹\d]{1,2})$/u.exec(text);
@@ -350,6 +371,11 @@ Deno.serve(async (req) => {
       v10_14_auto_memory: true,
       v10_14_reactions: true,
       v10_14_calendar: true,
+      v10_15_broadcast: true,
+      v10_15_games: true,
+      v10_15_fun_fresh: true,
+      v10_15_answer_format: true,
+      v10_15_four_tones: true,
       v10_9_progressive_replies: true,
     });
   // Diagnostics are privileged: they require the same secret as Telegram updates.
@@ -359,8 +385,11 @@ Deno.serve(async (req) => {
     return reply({
       version: APP_VERSION,
       fun_menu:
-        rows("fun", false).flat().length === 7 &&
-        rows("fun", false).flat().includes("🔮 طالع"),
+        rows("fun", false).flat().length === 10 &&
+        rows("fun", false).flat().includes("🔮 طالع") &&
+        rows("fun", false).flat().includes("🎯 حدس کلمه") &&
+        rows("fun", false).flat().includes("🎬 حدس فیلم") &&
+        rows("fun", false).flat().includes("❓ ۲۱ سؤال"),
       tools_has_guide: rows("tools", false).flat().includes(GUIDE_BUTTON),
       tools_has_fun: rows("tools", false).flat().includes("🎉 سرگرمی"),
       tools_has_profile: rows("tools", false).flat().includes("📋 پروفایل من"),

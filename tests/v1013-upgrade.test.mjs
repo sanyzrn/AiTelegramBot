@@ -9,25 +9,28 @@ import { fakeDb } from './helpers/fake-db.mjs';
 
 const src = (p) => readFileSync(new URL('../supabase/functions/' + p, import.meta.url), 'utf8');
 
-test('persona commands switch to existing tones and ignore ordinary chat', () => {
-  assert.equal(detectPersonaCommand('حالت شاعر')?.tone, 'mystic');
-  assert.equal(detectPersonaCommand('حالت مربی')?.tone, 'professional');
-  assert.equal(detectPersonaCommand('حالت coach')?.tone, 'professional');
-  assert.equal(detectPersonaCommand('حالت طنز')?.tone, 'witty');
+test('persona commands switch to the four tones and ignore ordinary chat', () => {
+  assert.equal(detectPersonaCommand('حالت شوخ')?.tone, 'friendly');
+  assert.equal(detectPersonaCommand('حالت طنز')?.tone, 'friendly');
+  assert.equal(detectPersonaCommand('حالت شاعر')?.tone, 'romantic');
+  assert.equal(detectPersonaCommand('حالت مربی')?.tone, 'formal');
+  assert.equal(detectPersonaCommand('حالت coach')?.tone, 'formal');
   assert.equal(detectPersonaCommand('شخصیت رسمی رو فعال کن')?.tone, 'formal');
   assert.equal(detectPersonaCommand('حالت عاشقانه')?.tone, 'romantic');
-  assert.equal(detectPersonaCommand('حالت خلاق')?.tone, 'creative');
+  assert.equal(detectPersonaCommand('حالت بداخلاق')?.tone, 'creative');
+  assert.equal(detectPersonaCommand('حالت بی‌ادب')?.tone, 'creative');
   assert.equal(detectPersonaCommand('برگرد به حالت عادی')?.tone, 'friendly');
   assert.equal(detectPersonaCommand('حالت خوبه؟'), null);
   assert.equal(detectPersonaCommand('حالت شاعر چیه؟'), null);
   assert.equal(detectPersonaCommand('حالت چطوره'), null);
   assert.equal(detectPersonaCommand('/start'), null);
   assert.equal(detectPersonaCommand(''), null);
-  const p = PERSONAS.witty;
-  assert.match(personaAppliedMessage(p), /طنز/);
+  const p = PERSONAS.friendly;
+  assert.match(personaAppliedMessage(p), /شوخ/);
   assert.match(personaAppliedMessage(p), /حالت عادی/);
-  assert.match(PERSONA_HELP, /مربی/);
-  assert.ok(Object.keys(PERSONAS).length >= 7);
+  assert.match(PERSONA_HELP, /رسمی/);
+  assert.match(PERSONA_HELP, /بداخلاق/);
+  assert.equal(Object.keys(PERSONAS).length, 4);
 });
 
 test('streak counting handles consecutive days, gaps and yesterday', () => {

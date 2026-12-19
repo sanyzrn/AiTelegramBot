@@ -10,8 +10,8 @@ import { DEFAULT_GEMINI_MODEL, DEFAULT_OPENROUTER_MODEL, type ProviderCfg } from
 import { capabilityLine, resolveCapabilities } from "../../_shared/capabilities.ts";
 
 import { GUIDE_TEXT } from "../../_shared/guide.ts";
-import { ADMIN_PAGES, BUTTON_COMMANDS, DASHBOARD_BUTTON, GUIDE_BUTTON, TONES, SIZES, LANG, TOOLS } from "./menu.ts";
-export { TONES, SIZES, LANG, TOOLS, MENU, rows, keyboard, toneGuide } from "./menu.ts";
+import { ADMIN_PAGES, BUTTON_COMMANDS, DASHBOARD_BUTTON, GUIDE_BUTTON, TONES, SIZES, LANG, TOOLS, toneLabel } from "./menu.ts";
+export { TONES, SIZES, LANG, TOOLS, MENU, rows, keyboard, toneGuide, toneLabel } from "./menu.ts";
 
 /** Best-effort capability summary of the active provider (never blocks the menu). */
 async function activeCapabilityLine(s: ProviderCfg): Promise<string | null> {
@@ -39,17 +39,17 @@ export async function show(id: number, chat: number, page: string) {
       tools: "🧰 جعبه‌ابزار\nدیگه لازم نیست ابزار انتخاب کنی: یادآور، خرج، رسید، ترجمه، خلاصه، جست‌وجو و بقیه از خود پیامت فعال می‌شن. ✨\n«📖 راهنمای ابزارها» رو بزن تا همه‌شون رو با مثال ببینی.",
       guide: GUIDE_TEXT,
       life: "🗂 کارهای روزمره\nیادآور، تسک، خرید، خرج، هشدار، صبح‌نامه و پومودورو همه این‌جان.\nمستقیم هم می‌تونی بنویسی؛ مثلاً:\n• «ناهار ۴۸۰ هزار تومان»\n• «فردا ۸ صبح یادم بنداز»\n• «وقتی دلار از ۹۵ هزار رد شد خبرم کن» 😎",
-      settings: `⚙️ تنظیمات شخصی\n🎭 ${TONES[p.tone]}\n📏 ${SIZES[p.answer_length]}\n🌐 ${LANG[p.language]}`,
-      tones: "🎭 دوست داری چه‌جوری باهات حرف بزنم؟ یکی رو انتخاب کن.",
+      settings: `⚙️ تنظیمات شخصی\n🎭 ${toneLabel(p.tone)}\n📏 ${SIZES[p.answer_length]}\n🌐 ${LANG[p.language]}`,
+      tones: "🎭 لحنت رو انتخاب کن:\n😄 شوخ، بازیگوش و خلاق (پیش‌فرض)\n❤️ عاشقانه و صمیمی\n👔 رسمی و تخصصی\n😤 بداخلاق و بی‌ادب",
       length: "📏 جواب‌هام چقدر باشه؟\n⚡ کوتاه: سریع و خلاصه · 📏 متعادل: پیش‌فرض · 📚 مفصل: کامل با جزئیات",
       language: "🌐 به چه زبونی جواب بدم؟ «خودکار» یعنی به همون زبونی که می‌نویسی.",
       privacy:
         "🔒 گفت‌وگوها فقط حدود ۱۵ دقیقه برای ادامه چت خونده می‌شن و به‌صورت دوره‌ای خودکار از دیتابیس پاک می‌شن؛ پیام‌های خود تلگرام باقی می‌مونن.",
-      fun: "🎉 وقت سرگرمیه! 🎪\nیکی رو بزن، یا همین‌جا بنویس «یه جوک بگو» یا «یه معما بپرس». 😁",
+      fun: "🎉 وقت سرگرمیه! 🎪\nیکی رو بزن، یا همین‌جا بنویس «یه جوک بگو» یا «یه معما بپرس». 😁\n🎮 بازی‌های کوتاه: «🎯 حدس کلمه»، «🎬 حدس فیلم» و «❓ ۲۱ سؤال» — هر بار یه بازی تازه با دکمه.",
       tasks: "✅ مدیر تسک‌ها\nکارهاتو بنویس تا به لیستت اضافه کنم؛ مثلاً «خرید نون و زنگ به مامان».",
       tasks_delete_confirm: "⚠️ تمام تسک‌های تو، حتی تسک‌های انجام‌شده، برای همیشه پاک می‌شن. مطمئنی؟ برای حذف، دکمه تأیید رو بزن؛ برای حفظ تسک‌ها انصراف بده.",
       reset: "⚠️ مطمئنی می‌خوای تاریخچه‌ی گفت‌وگومون پاک بشه؟ حافظه‌ها، تسک‌ها و خرج‌هات دست نمی‌خورن.",
-      admin: `🛡 پنل مدیریت Nexa 👑\n🔎 جست‌وجوی گوگل در چت عادی: ${s.provider !== "gemini" ? "فقط با Gemini فعال می‌شه" : s.chatSearch ? "روشن" : "خاموش (سؤال‌های زنده با ابزار آنلاین جواب داده می‌شن)"}`,
+      admin: `🛡 پنل مدیریت Nexa 👑\n🔎 جست‌وجوی گوگل در چت عادی: ${s.provider !== "gemini" ? "فقط با Gemini فعال می‌شه" : s.chatSearch ? "روشن" : "خاموش (سؤال‌های زنده با ابزار آنلاین جواب داده می‌شن)"}\n📢 ارسال پیام همگانی: دستور /broadcast متن پیام`,
       users: "👥 مدیریت کاربران\nبرای افزودن یا حذف شناسه عددی رو وارد می‌کنی.",
       models: `🤖 مدیریت مدل‌ها (فقط مدیر)\nفعال: ${s.provider}\nGemini: ${s.gemini}\nOpenRouter: ${s.openrouter}\nCustom: ${s.custom || "—"}`,
       quota: `📊 سقف پیش‌فرض روزانه: ${s.daily === 0 ? "نامحدود" : s.daily + " پیام"}`,
@@ -236,6 +236,15 @@ export async function navigate(id: number, chat: number, text: string, p: Pref) 
     return true;
   }
   if (admin(id)) {
+    if (text === "📢 پیام همگانی") {
+      await send(
+        chat,
+        "📢 پیام همگانی\nمتن پیامت رو بعد از دستور بنویس:\n/broadcast متن پیام\nمثلاً: /broadcast سلام! نسخه‌ی جدید Nexa اومد 🎉",
+        "admin",
+        id,
+      );
+      return true;
+    }
     const tasks: Record<string, string> = {
       "➕ افزودن کاربر": "add_user",
       "🚫 حذف کاربر": "remove_user",

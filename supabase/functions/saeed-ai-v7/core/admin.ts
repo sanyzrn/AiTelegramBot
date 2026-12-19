@@ -10,6 +10,14 @@ import { startOfLocalDay } from "../../_shared/timezone.ts";
 import { aggregateHealth, healthReportLines } from "../../_shared/error-monitor.ts";
 import { usagePolicy, usageSnapshot } from "../../_shared/usage.ts";
 import { send } from "./transport.ts";
+import { tg } from "./transport.ts";
+import { sendPlain } from "../../_shared/telegram.ts";
+import {
+  MAX_BROADCAST_CHARS,
+  broadcastToUsers,
+  normalizeBroadcastText,
+  readBroadcastRecipients,
+} from "../../_shared/broadcast.ts";
 
 export type Pref = { telegram_user_id: number; tone: string; answer_length: string; language: string; pending_tool: string; keyboard_page: string };
 
@@ -198,6 +206,42 @@ export async function testModel(provider: string, model: string, customBaseUrl =
       : j.choices?.[0]?.message?.content)
   )
     throw Error("NO_REPLY");
+}
+
+/** /broadcast: send one admin message to every enabled user (plus the admin). */
+export async function broadcast(id: number, chat: number, raw: string) {
+  if (!admin(id)) return;
+  const text = normalizeBroadcastText(raw);
+  if (!text) {
+    const tooLong = Array.from(String(raw ?? "").trim()).length > MAX_BROADCAST_CHARS;
+    await send(
+      chat,
+      tooLong
+        ? `📢 پیام خیلی بلنده؛ حداکثر ${faDigits(MAX_BROADCAST_CHARS)} کاراکتر.`
+        : "📢 متن پیام رو بعد از دستور بنویس؛ مثلاً:\n/broadcast سلام بچه‌ها! نسخه‌ی جدید Nexa اومد 🎉",
+      "admin",
+      id,
+    );
+    return;
+  }
+  let recipients: number[];
+  try {
+    recipients = await readBroadcastRecipients(db, id);
+  } catch {
+    await send(chat, "🙈 نتونستم لیست کاربران رو بخونم؛ کمی بعد دوباره امتحان کن.", "admin", id);
+    return;
+  }
+  if (!recipients.length) return send(chat, "👥 کاربر فعالی برای ارسال پیدا نشد.", "admin", id);
+  await send(chat, `📤 دارم پیام رو برای ${faDigits(recipients.length)} کاربر می‌فرستم…`);
+  const r = await broadcastToUsers(recipients, text, async (uid) => {
+    await sendPlain(tg, uid, text);
+  });
+  await send(
+    chat,
+    `📢 ارسال همگانی تموم شد.\n✅ موفق: ${faDigits(r.sent)}\n⚠️ ناموفق: ${faDigits(r.failed)}`,
+    "admin",
+    id,
+  );
 }
 
 export async function adminInput(id: number, chat: number, text: string) {

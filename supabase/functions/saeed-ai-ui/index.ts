@@ -297,6 +297,11 @@ Deno.serve(async (req) => {
       v10_14_auto_memory: true,
       v10_14_reactions: true,
       v10_14_calendar: true,
+      v10_15_broadcast: true,
+      v10_15_games: true,
+      v10_15_fun_fresh: true,
+      v10_15_answer_format: true,
+      v10_15_four_tones: true,
     });
   const secretOk = async () => ready() && equal(req.headers.get("X-Telegram-Bot-Api-Secret-Token") || "", await hook());
   // Diagnostics and webhook setup are privileged: only a caller that already
@@ -316,6 +321,9 @@ Deno.serve(async (req) => {
         "🎉 سرگرمی",
         "🔮 طالع",
         "🔥 روست",
+        "🎯 حدس کلمه",
+        "🎬 حدس فیلم",
+        "❓ ۲۱ سؤال",
         "📋 پروفایل من",
         "🛒 لیست خرید",
       ].every((x) => MENUS.has(x)),

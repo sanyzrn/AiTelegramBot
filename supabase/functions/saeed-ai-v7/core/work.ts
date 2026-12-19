@@ -20,6 +20,14 @@ import {
   webQuery,
 } from "../../_shared/chat-engine.ts";
 import { systemPrompt } from "../../_shared/tone.ts";
+import {
+  funPrompt,
+  isFunDuplicate,
+  isFunTool,
+  pickFunBank,
+  rememberFun,
+  type FunTool,
+} from "../../_shared/fun.ts";
 import { userTimeZone } from "../../_shared/timezone.ts";
 import { loadMemories } from "../../_shared/life-memories.ts";
 import { parseJsonObject, type AiKeys } from "../../_shared/ai.ts";
@@ -366,18 +374,18 @@ async function work(
     }
     else if (med?.type === "pdf" && !prompt)
       input = "این سند PDF را بررسی کن: موضوع، نکات کلیدی و هر عدد یا تاریخ مهم را خلاصه کن و محدودیت‌های بررسی را بگو.";
+    let funRecent: string[] = [], funSeed = "";
+    if (!med && !document && isFunTool(tool)) {
+      funSeed = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      const { data: funRows } = await db.from("telegram_chat_messages").select("body")
+        .eq("telegram_user_id", id).eq("role", "model")
+        .order("id", { ascending: false }).limit(10);
+      funRecent = (funRows || [])
+        .map((r: { body?: unknown }) => String(r.body || ""))
+        .filter((b: string) => b && !b.startsWith("FUNGAME:"));
+    }
     if (!med && !document) {
       const funMap: Record<string, string> = {
-        horoscope:
-          "Write a playful, warm daily horoscope in Persian that is obviously just for fun: a catchy one-line title, 3-4 short lines (mood, a small lucky moment, a tiny tip), 2-4 fitting emojis. Positive and specific-feeling, never real predictions or advice about health, money, relationships or big decisions. Zodiac sign or vibe from the user (empty = pick one and say which): ",
-        trivia:
-          "Ask exactly ONE clever, original Persian riddle or brain-teaser of medium difficulty that has one clear answer. Strict output format: the question (1-3 lines, one fitting emoji allowed), then a new line that starts with پاسخ: followed by the short answer and a one-line explanation. Nothing else. Topic hint (empty = free choice): ",
-        story:
-          "Write an original Persian micro-story under 1100 characters: a short bold title, a vivid opening line, one concrete sensory detail, natural dialogue if it helps, and a clever twist in the final line. No clichés, no moral lecture at the end. Theme (empty = surprise the user): ",
-        joke:
-          "Tell ONE fresh, clever, short Persian joke that lands in the last line (everyday Iranian life, tech, or wordplay work well). Clean and smart: no ethnic, gender, religious, political or appearance mockery. No explanation after the punchline. Topic hint (empty = free): ",
-        roast:
-          "Write a playful Persian roast of 4-6 short punchy lines: witty, warm-hearted and obviously joking, never cruel; no jabs about appearance, family, money, health or tragedy. End with one sincere, specific compliment. Target (empty = the user's habit of chatting with a bot all day): ",
         email:
           "Draft one complete, ready-to-send email. Match the language of the request (Persian unless it asks otherwise) and the formality the situation needs. Output: a subject line, greeting, 1-3 concise body paragraphs, a clear call to action or next step, and a closing with a [Name] placeholder. Do not invent facts, dates or numbers; use [placeholders] for anything missing. Request: ",
         calc:
@@ -391,7 +399,8 @@ async function work(
         ideas:
           "Brainstorm for the request below: give 7-10 distinct, concrete and practical ideas, each as a bold short title plus one line on why or how. Mix safe and bold options, avoid generic filler, and end with one line recommending the strongest idea to start with. Request: ",
       };
-      if (funMap[tool]) input = funMap[tool] + (prompt || "");
+      if (isFunTool(tool)) input = funPrompt(tool, prompt || "", funRecent, funSeed);
+      else if (funMap[tool]) input = funMap[tool] + (prompt || "");
     }
     // Plain text chat and web use the shared engine below, including its quote
     // format and history window.
@@ -547,6 +556,15 @@ async function work(
     // grounds with google_search, OpenRouter uses its web plugin. Regular
     // Gemini chat can also ground live answers (admin-switchable).
     if (plainTextChat && tool === "chat") draft = createStreamDraft(tg, chat);
+    const funActive = !med && !document && isFunTool(tool);
+    const funFallback = () =>
+      ({
+        text: pickFunBank(tool as FunTool, { userId: id, prompt, recent: funRecent, seed: funSeed }),
+        usage: {},
+        model: "fun-bank",
+        provider: s.provider,
+        sources: 0,
+      }) as unknown as Awaited<ReturnType<typeof groundedSearch>>;
     const modelStart = Date.now();
     let modelMs = 0;
     let result: Awaited<ReturnType<typeof groundedSearch>>;
@@ -563,14 +581,29 @@ async function work(
             onDelta: draft ? (full: string) => draft?.push(full) : undefined,
           },
         );
+    } catch (funModelError) {
+      // Fun must never die because the provider is down: use the offline bank.
+      if (!funActive) throw funModelError;
+      result = funFallback();
     } finally {
       modelMs = Date.now() - modelStart;
     }
     if (tool === "execute" && med?.type === "audio" &&
         /(?:تایمر|یادآور|ریمایندر).{0,70}(?:تنظیم شد|ثبت شد|فعال شد|ساخته شد)/iu.test(result.text || ""))
       result.text = "⚠️ این اقدام واقعاً ثبت نشده؛ برای تنظیم تایمر یا یادآور، درخواست زمان‌دار و واضح بفرست.";
+    if (funActive) {
+      // Freshness guard: empty, repeated or paraphrased repeats fall back to the bank.
+      if (!result.text?.trim() || isFunDuplicate(result.text, funRecent)) result = funFallback();
+      if (!result.text?.trim()) result = funFallback();
+      rememberFun(id, tool, result.text);
+    }
     if (!result.text?.trim()) throw Error("EMPTY");
-    const cleaned = cleanAnswer(result.text, prompt);
+    let cleaned = cleanAnswer(result.text, prompt);
+    if (!cleaned && funActive) {
+      result = funFallback();
+      rememberFun(id, tool, result.text);
+      cleaned = cleanAnswer(result.text, prompt);
+    }
     if (!cleaned) throw Error("EMPTY");
     result.text = cleaned;
     const { error } = await db.from("telegram_chat_messages").insert({

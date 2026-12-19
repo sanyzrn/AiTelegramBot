@@ -6,6 +6,9 @@ import { sendRich, type Tg } from "./telegram.ts";
 /** Only an explicit summary command turns prose into a copyable block. */
 const ASKS_SUMMARY =
   /(?:خلاصه[‌\s]*(?:اش|ش|اشو|شو|شون)?\s*کن|summari[sz]e|tl;?dr)/i;
+/** Explicit «copyable» request: the whole answer becomes one copyable block. */
+const ASKS_COPY =
+  /(?:قابل\s*کپی|کپی\s*(?:کن|بشه|پذیر|خوب)|برای\s*کپی|کپی\s*می‌?خوام|copyable|copy\s+(?:it|this|ready))/iu;
 const CODE_TOOLS = new Set([
   "summarize",
   "translate",
@@ -17,10 +20,10 @@ const CODE_TOOLS = new Set([
 
 export type AnswerSection = [type: "text" | "code", body: string, lang: string];
 
-/** Split fenced code into copyable blocks; prose is rendered from Markdown. */
+/** Split fenced code (``` or ~~~) into copyable blocks; prose is Markdown. */
 export function sections(text: string, tool: string, prompt: string): AnswerSection[] {
   const parts: AnswerSection[] = [],
-    rx = /```([A-Za-z0-9_+#-]*)[ \t]*\r?\n([\s\S]*?)\r?\n?```/g;
+    rx = /(?:```|~~~)([A-Za-z0-9_+#-]*)[ \t]*\r?\n([\s\S]*?)\r?\n?(?:```|~~~)/g;
   let end = 0,
     m;
   while ((m = rx.exec(text)) && parts.length < 30) {
@@ -32,9 +35,7 @@ export function sections(text: string, tool: string, prompt: string): AnswerSect
   if (parts.length) {
     if (text.slice(end).trim())
       parts.push(["text", text.slice(end).trim(), ""]);
-  } else if (
-    CODE_TOOLS.has(tool) || ASKS_SUMMARY.test(prompt)
-  ) {
+  } else if (CODE_TOOLS.has(tool) || ASKS_SUMMARY.test(prompt)) {
     const ls = text.split("\n"),
       i =
         tool === "summarize" || ASKS_SUMMARY.test(prompt)
@@ -44,6 +45,8 @@ export function sections(text: string, tool: string, prompt: string): AnswerSect
       parts.push(["text", ls.slice(0, i).join("\n").trim(), ""]);
       parts.push(["code", ls.slice(i).join("\n").trim(), ""]);
     } else parts.push(["code", text.trim(), ""]);
+  } else if (ASKS_COPY.test(prompt) && text.trim()) {
+    parts.push(["code", text.trim(), ""]);
   } else parts.push(["text", text, ""]);
   return parts;
 }

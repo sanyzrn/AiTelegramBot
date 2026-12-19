@@ -13,7 +13,7 @@ import { admin, db } from "./state.ts";
 import { send, tg } from "./transport.ts";
 import { cfg, pref, save, userCfg } from "./admin.ts";
 import { ai } from "./model.ts";
-import { LANG, SIZES, TONES } from "./menu.ts";
+import { LANG, SIZES, toneLabel } from "./menu.ts";
 
 export async function scheduleRealTimer(id: number, chat: number, timer: TimerRequest, update: number) {
   if (!Number.isSafeInteger(update)) throw Error("TIMER_UPDATE");
@@ -236,7 +236,7 @@ export async function profile(id: number, chat: number) {
   await send(
     chat,
     "📋 پروفایل تو 👤\n\n🎭 لحن: " +
-      (TONES[p.tone] || TONES.friendly) +
+      toneLabel(p.tone) +
       "\n📏 اندازه پاسخ: " +
       SIZES[p.answer_length] +
       "\n🌐 زبان: " +

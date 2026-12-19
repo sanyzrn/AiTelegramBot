@@ -1,5 +1,5 @@
 /** «🎲 چالش روز»: a small original riddle per day for the morning briefing (answer hidden as a spoiler). */
-const RIDDLES: Array<[string, string]> = [
+export const RIDDLES: Array<[string, string]> = [
   ["چیه که هرچی ازش برداری بزرگ‌تر می‌شه؟", "چاله"],
   ["چیه که دندون داره ولی گاز نمی‌گیره؟", "شونه"],
   ["اون چیه که همیشه جلوته ولی هیچ‌وقت نمی‌بینیش؟", "آینده"],
