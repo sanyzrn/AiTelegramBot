@@ -7,7 +7,10 @@ import { detectFunGame } from "./fun.ts";
 export const MENUS = new Set(allButtons());
 
 /** Every processor-side pending_tool (all tools except plain chat and online search). */
-export const FORWARD_TOOLS = new Set(Object.keys(TOOLS).filter((k) => k !== "chat" && k !== "web"));
+export const FORWARD_TOOLS = new Set([
+  ...Object.keys(TOOLS).filter((k) => k !== "chat" && k !== "web"),
+  "inbox_edit", "memory_edit",
+]);
 
 type Msg = {
   text?: string;
@@ -15,6 +18,9 @@ type Msg = {
   photo?: unknown;
   voice?: unknown;
   audio?: unknown;
+  forward_origin?: unknown;
+  forward_date?: unknown;
+  forward_from?: unknown;
   reply_to_message?: { voice?: unknown; audio?: unknown; photo?: unknown; document?: unknown; text?: string; caption?: string } | null;
 };
 
@@ -25,6 +31,8 @@ export function mustForward(m: Msg): boolean {
   if (m.reply_to_message?.voice || m.reply_to_message?.audio) return true;
   // «ثبتش کن» / «متنش رو بنویس» as a reply to a photo or file acts on that file.
   if (m.reply_to_message?.photo || m.reply_to_message?.document) return true;
+  // Forwarded messages are candidates for the inbox draft flow.
+  if (m.forward_origin || m.forward_date || m.forward_from) return true;
   if (MENUS.has(text) || text.startsWith("/")) return true;
   if (m.document || m.photo || m.voice || m.audio) return true;
   if (isLifeCommand(text)) return true;

@@ -136,6 +136,15 @@ export type TgMessage = {
   voice?: TgFile | null;
   audio?: TgFile | null;
   document?: TgFile | null;
+  /** Forward metadata (Bot API 7+ uses forward_origin; older payloads use forward_date). */
+  forward_origin?: {
+    type?: string; date?: number;
+    sender_user?: { first_name?: string; last_name?: string } | null;
+    chat?: { title?: string; username?: string } | null;
+    author_signature?: string | null;
+  } | null;
+  forward_date?: number;
+  forward_from?: { first_name?: string; last_name?: string } | null;
   /** Intent pre-selected by the gateway (validated again by the processor). */
   saeed_auto_tool?: string;
 };

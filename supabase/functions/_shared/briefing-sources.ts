@@ -8,6 +8,11 @@ const weatherSource = 'https://open-meteo.com/';
 const marketSource = 'https://github.com/HosseinOdd/Navasan-API';
 const rawBase = 'https://raw.githubusercontent.com/HosseinOdd/Navasan-API/main/data/';
 const fa = (n: number) => n.toLocaleString('fa-IR', { maximumFractionDigits: 1 });
+const faStamp = (d: Date | number | string, tz = 'Asia/Tehran'): string => {
+  const date = d instanceof Date ? d : new Date(d);
+  if (isNaN(+date)) return '';
+  return new Intl.DateTimeFormat('fa-IR', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(date);
+};
 const fresh = (stamp: unknown, now: number, maxAgeMs: number): number | null => {
   const ts = Number(stamp);
   if (!Number.isFinite(ts) || ts < 1700000000) return null;
@@ -64,9 +69,12 @@ export async function fetchCityWeather(city: CityRef, fetcher: Fetcher = fetch, 
     const temp = Number(j.current?.temperature_2m);
     if (![low, high, rain, temp].every(Number.isFinite) || low < -80 || high > 65 || low > high || rain < 0 || rain > 100) return null;
     const label = String(city.label || 'شهر تو').slice(0, 80);
+    const updatedRaw = String(j.current?.time || '');
+    const updatedMs = Date.parse(updatedRaw);
     return {
-      line: `🌤 هوای ${label}: الان ${fa(temp)}°، از ${fa(low)}° تا ${fa(high)}°؛ احتمال بارش تا ${fa(rain)}٪. پیشنهاد: ${clothingTip(low, high, rain)}.\nمنبع هوا: Open-Meteo (پیش‌بینی، نه مشاهده قطعی)`,
-      source: weatherSource, updatedAt: String(j.current?.time || today),
+      line: `🌤 هوای ${label}: الان ${fa(temp)}°، از ${fa(low)}° تا ${fa(high)}°؛ احتمال بارش تا ${fa(rain)}٪. پیشنهاد: ${clothingTip(low, high, rain)}.\nمنبع هوا: Open-Meteo (پیش‌بینی، نه مشاهده قطعی)\n🔗 ${weatherSource}\n⏱ زمان بررسی: ${faStamp(now)}` +
+        (Number.isFinite(updatedMs) ? `\n🕒 زمان به‌روزرسانی داده: ${faStamp(updatedMs)}` : '\n🕒 زمان به‌روزرسانی داده منبع مشخص نیست'),
+      source: weatherSource, updatedAt: updatedRaw || today,
       values: { temp, low, high, rain, clothing: clothingTip(low, high, rain) },
     };
   } catch { return null; }
@@ -97,7 +105,12 @@ export async function fetchIranMarket(fetcher: Fetcher = fetch, now = Date.now()
     if (!lines.length) return null;
     const oldest = Math.min(...times);
     const stamp = new Date(oldest).toLocaleString('fa-IR', { timeZone: 'Asia/Tehran', dateStyle: 'short', timeStyle: 'short' });
-    return { line: `${lines.join('\n')}\n🕒 زمان قدیمی‌ترین نرخ: ${stamp} (تهران)؛ منبع: Navasan-API، غیررسمی و صرفاً اطلاع‌رسانی`, source: marketSource, updatedAt: new Date(oldest).toISOString(), values };
+    const stale = now - oldest > 6 * 3600000;
+    return {
+      line: `${lines.join('\n')}\n🕒 زمان قدیمی‌ترین نرخ: ${stamp} (تهران)؛ منبع: Navasan-API، غیررسمی و صرفاً اطلاع‌رسانی\n🔗 ${marketSource}\n⏱ زمان بررسی: ${faStamp(now)}` +
+        (stale ? '\n⚠️ این نرخ‌ها قدیمی هستند (بیش از ۶ ساعت از انتشارشون گذشته)؛ قبل از تصمیم دوباره بررسی کن.' : ''),
+      source: marketSource, updatedAt: new Date(oldest).toISOString(), values,
+    };
   } catch { return null; }
 }
 /** Fetch independent inputs concurrently: one outage must not erase the other section. */

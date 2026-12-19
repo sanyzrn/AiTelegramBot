@@ -1,7 +1,10 @@
 import { parseTimerRequest } from "./timer.ts";
 import { isExpenseCommand } from "./life-expenses.ts";
 export type ToolIntent = "chat" | "remind" | "tasks" | "web" | "repo" | "summarize" | "translate" | "rewrite" | "calc" | "email" | "ideas" | "expenses" | "shopping" | "briefing"
-  | "receipt" | "joke" | "story" | "horoscope" | "trivia" | "roast";
+  | "receipt" | "joke" | "story" | "horoscope" | "trivia" | "roast" | "archive";
+/** Find a saved note/file/message the bot kept for this user (never Telegram history). */
+const ARCHIVE_SEARCH =
+  /(?:فایل|یادداشت|پیام|ویس|عکس|مدرک|سند|قیمت[‌\s-]*گذاری|قبض|رسید|هفته[‌\s-]*پیش|ماه[‌\s-]*پیش|دیروز)[^\n]{0,70}(?:پیدا\s*کن|پیدا\s*کنی|بگرد|جست(?:جو|‌جو|‌وجو)|سرچ)|(?:پیدا\s*کن|پیدا\s*کنی|جست(?:جو|‌جو|‌وجو)\s*کن|بگرد|سرچ\s*کن)[^\n]{0,70}(?:فایل|یادداشت|پیام|ویس|عکس|مدرک|سند|هفته[‌\s-]*پیش|قبلی|قدیمی|ذخیره)/iu;
 /** Explicit search commands — matched before how-to so «جستجو کن چطور…» still searches. */
 const EXPLICIT_WEB =
   /(?:جست(?:جو|‌جو|‌وجو|و\s*جو)\s*(?:کن|کنم|بزن|بگیر)|جست(?:جو|‌جو|‌وجو)ی\s*(?:آنلاین|اینترنت|وب)|(?:آنلاین|اینترنت|وب)\s*(?:جست(?:جو|‌جو|‌وجو)|سرچ|بگرد|پیدا\s*کن)|سرچ\s*کن|search\s+(?:the\s+)?web|search\s+online|google\s+(?:کن|it)|بگرد\s*(?:دنبال|درباره|راجع)|تو\s*(?:اینترنت|گوگل|وب)\s*(?:بگرد|سرچ|جست))/iu;
@@ -28,6 +31,7 @@ export function inferToolIntent(text: string): ToolIntent {
   // Live-fact questions before how-to: «آب و هوای امروز چطوره؟» is weather, not a tutorial.
   if (LIVE_FACTS.test(input)) return "web";
   if (/(?:چطور|چگونه|آموزش|مثال|how\s+to)/iu.test(input)) return "chat";
+  if (ARCHIVE_SEARCH.test(input)) return "archive";
   if (parseTimerRequest(input)) return "remind";
   if (/(?:تایمر|زمان[‌\s-]*سنج|timer)/iu.test(input) &&
       /(?:بذار|بگذار|بزن|تنظیم\s*کن|ست\s*کن|شروع\s*کن|set\s+(?:a\s+)?timer|start\s+(?:a\s+)?timer)/iu.test(input) &&

@@ -6,6 +6,7 @@
  */
 import type { ProviderCfg } from "./bot-config.ts";
 import type { Fetcher } from "./telegram.ts";
+import { formatLiveSources } from "./live-sources.ts";
 
 export type GroundedResult = {
   text: string;
@@ -30,7 +31,7 @@ type GroundedResponse = {
   usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
 };
 
-type Source = { title?: string; uri: string };
+type Source = { title?: string; uri: string; publishedAt?: string | null; stale?: boolean };
 
 /** Search-capable default; flash-lite and custom chat models often lack grounding. */
 export const DEFAULT_SEARCH_MODEL = "gemini-3.5-flash";
@@ -70,11 +71,8 @@ export function extractAnnotationSources(j: unknown): Source[] {
   return [...seen.values()].slice(0, 5);
 }
 
-export function formatSources(sources: Source[]): string {
-  return (
-    "\n\n📚 منابع:\n" +
-    sources.map((x) => (x.title || "منبع") + "\n" + x.uri).join("\n")
-  );
+export function formatSources(sources: Source[], opts: { checkedAt?: Date | number; tz?: string } = {}): string {
+  return formatLiveSources(sources, opts);
 }
 
 async function generateWithSearch(
@@ -171,7 +169,7 @@ export async function groundedSearch(
       console.error("SEARCH_NO_GROUNDING", JSON.stringify({ model, provider: "openrouter" }));
       throw Error("SEARCH_NO_SOURCES");
     }
-    return { text: text + formatSources(sources), usage, model, provider: "openrouter" };
+    return { text: text + formatSources(sources, { checkedAt: Date.now() }), usage, model, provider: "openrouter" };
   }
   if (!keys.gemini) throw Error("AI_KEY_GEMINI");
   const primary = pickSearchModel(cfg.search);
@@ -220,7 +218,7 @@ export async function groundedSearch(
           continue;
         }
         return {
-          text: text + formatSources(sources),
+          text: text + formatSources(sources, { checkedAt: Date.now() }),
           usage: {
             input: j.usageMetadata?.promptTokenCount,
             output: j.usageMetadata?.candidatesTokenCount,

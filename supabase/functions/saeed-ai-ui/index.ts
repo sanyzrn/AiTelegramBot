@@ -446,7 +446,7 @@ Deno.serve(async (req) => {
             : Promise.resolve({ data: null }),
           db
             .from("telegram_bot_preferences")
-            .select("tone,answer_length,language,pending_tool")
+            .select("tone,answer_length,language,pending_tool,auto_memory_enabled")
             .eq("telegram_user_id", user.id)
             .maybeSingle(),
           userConfig(user.id),

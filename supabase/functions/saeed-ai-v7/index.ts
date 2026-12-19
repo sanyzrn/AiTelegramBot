@@ -4,6 +4,8 @@ import { selectToolIntent } from "../_shared/intent-model.ts";
 import { checkAccess } from "../_shared/access.ts";
 import { failMessage } from "../_shared/ai-errors.ts";
 import { handleLifeMessage, handleLifeCallback, recordExpenses, setPendingExpenses } from "../_shared/life.ts";
+import { proposeInboxFromText } from "../_shared/inbox.ts";
+import { archiveSearch } from "../_shared/archive-search.ts";
 import { EXPORT_ALL, REMEMBER_THIS, REPLY_TRANSLATE, SPEAK } from "../_shared/life-commands.ts";
 import { ASKS_FOR_RECEIPT, mediaTool } from "../_shared/media-intent.ts";
 import { calculateExact } from "../_shared/calculator.ts";
@@ -110,11 +112,19 @@ async function message(original: TgMessage, update: number) {
   let cachedAi: UserAiContext | undefined;
   const getAi = async () => (cachedAi ??= await userCfg(id));
   if (await handleVoiceReply(m, update)) return;
+  // Pending edit flows (inbox item / visible memory) own the next text message.
+  if (text && (p.pending_tool === "inbox_edit" || p.pending_tool === "memory_edit")) {
+    if (await handleLifeMessage(life(m.from), id, chat, text, update)) return;
+  }
   // A text reply to a photo or file works on that file, with the text as its caption.
   const replied = m.reply_to_message;
   if (text && !text.startsWith("/") && !SPEAK.test(text) && (replied?.photo?.length || replied?.document))
     m = { ...m, text: "", caption: text, photo: replied.photo || null, document: replied.document || null, reply_to_message: null };
   if (m.photo || m.document) return mediaMessage(m, update, p);
+  // Forwarded text: show an editable inbox draft; nothing is saved before confirmation.
+  if (text && !text.startsWith("/") && (m.forward_origin || m.forward_date || m.forward_from)) {
+    if (await proposeInboxFromText(life(m.from), id, chat, text, "forward", { sourceMessageId: m.message_id })) return;
+  }
   // «نکسا، اینو یادم باشه» as a reply remembers the replied message as a fact.
   if (text && REMEMBER_THIS.test(text)) {
     const remembered = (m.reply_to_message?.text || m.reply_to_message?.caption || "").trim();
@@ -253,7 +263,7 @@ async function message(original: TgMessage, update: number) {
   if (REPLY_TRANSLATE.test(text) && (m.reply_to_message?.text || m.reply_to_message?.caption))
     return startWork(m, update, "translate", "این متن را ترجمه کن.", null, { p });
   // A gateway-selected intent is validated against this local allowlist.
-  const safeTools = new Set(["remind", "tasks", "web", "repo", "summarize", "translate", "rewrite", "calc", "email", "ideas", "expenses", "shopping", "briefing", "receipt", "joke", "story", "horoscope", "trivia", "roast"]);
+  const safeTools = new Set(["remind", "tasks", "web", "repo", "summarize", "translate", "rewrite", "calc", "email", "ideas", "expenses", "shopping", "briefing", "receipt", "joke", "story", "horoscope", "trivia", "roast", "archive"]);
   const requestText = (m.caption || text).trim();
   // File-only tools don't block understanding a typed request in the meantime.
   const inferred: string = (p.pending_tool === "chat" || ["documents", "image", "ocr", "receipt"].includes(p.pending_tool)) && requestText
@@ -264,6 +274,10 @@ async function message(original: TgMessage, update: number) {
           return selectToolIntent(requestText, userAi.config, userAi.keys);
         })()
     : "chat";
+  if (inferred === "archive") {
+    await archiveSearch(life(m.from), id, chat, requestText);
+    return;
+  }
   if (inferred === "remind") {
     const timer = parseTimerRequest(requestText);
     if (timer) return scheduleRealTimer(id, chat, timer, update);

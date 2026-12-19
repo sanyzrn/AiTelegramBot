@@ -7,7 +7,11 @@ import { selectToolIntent } from "../../_shared/intent-model.ts";
 import { handleLifeMessage, recordExpenses } from "../../_shared/life.ts";
 import { calculateExact } from "../../_shared/calculator.ts";
 import { parseTimerRequest } from "../../_shared/timer.ts";
+import { isLifeCommand } from "../../_shared/life-commands.ts";
 import { isSpokenRequest } from "../../_shared/voice-intent.ts";
+import { proposeInboxFromText, INBOX_IMAGE_PROMPT } from "../../_shared/inbox.ts";
+import { loadMemoryRows } from "../../_shared/life-memories.ts";
+import { recordMemoryUse, usedMemories } from "../../_shared/memory-visible.ts";
 import { groundedSearch } from "../../_shared/web-search.ts";
 import { appendUserTurn } from "../../_shared/history.ts";
 import {
@@ -451,9 +455,23 @@ async function work(
         const draft = parseReceiptJson(j);
         await metric(update, id, s, "success", probe.usage);
         await completeRetry(original, id);
-        if (draft) await proposeReceipt({ db, tg, send }, id, chat, draft);
-        else await send(chat, "🧾 به نظر رسید یا فاکتوره، ولی مبلغ نهایی رو با اطمینان نخوندم؛ چیزی ثبت نکردم. اگه خواستی خودت بنویس، مثلاً «سوپرمارکت ۳۴۰ هزار تومان».");
+                if (draft) await proposeReceipt({ db, tg, send }, id, chat, draft);
+        else await send(chat, "🧾 به نظر رسید یا فاکتوره، ولی مبلغ نهایی رو با اطمینان نخوندم؛ چیزی ثبت نکردم. اگه خواستی خودت بنویس، مثلاً «سوپرمارکت ۳۴۰ هزار تومان». ");
         return;
+      }
+      // Photo without a receipt may still be a note/task/reminder/price note: offer an editable draft.
+      const noteProbe = await ai(
+        s, aiKeys,
+        [{ role: "user", parts: [{ text: INBOX_IMAGE_PROMPT }, parts[1]] }],
+        "Output only minified JSON, no prose.", { maxTokens: 1024 });
+      const noteJson = parseJsonObject<{ actionable?: boolean; text?: string }>(noteProbe.text);
+      if (noteJson?.actionable === true && typeof noteJson.text === "string" && noteJson.text.trim()) {
+        const proposed = await proposeInboxFromText({ db, tg, send }, id, chat, noteJson.text, "photo", { sourceMessageId: m.message_id });
+        if (proposed) {
+          await metric(update, id, s, "success", noteProbe.usage);
+          await completeRetry(original, id);
+          return;
+        }
       }
     }
     // /voice_execute is a two-stage operation: transcribe first, then actually run
@@ -477,6 +495,17 @@ async function work(
         await completeRetry(original, id);
         await save(id, { pending_tool: "chat", keyboard_page: "voice" });
         return;
+      }
+      // Voice note: when it carries notes/tasks/reminders/expenses (and is not an
+      // explicit life command), offer an editable inbox draft instead of saving blindly.
+      if (!parseTimerRequest(spoken) && !isLifeCommand(spoken) &&
+          !/(?:تایمر|زمان[‌\s-]*سنج|timer)/iu.test(spoken)) {
+        if (await proposeInboxFromText({ db, tg, send }, id, chat, spoken, "voice", { sourceMessageId: m.message_id })) {
+          await metric(update, id, s, "success", speech.usage);
+          await completeRetry(original, id);
+          await save(id, { pending_tool: "chat" });
+          return;
+        }
       }
       let performed = true;
       const timer = parseTimerRequest(spoken);
@@ -547,7 +576,7 @@ async function work(
     const system = systemPrompt(p, memories, { now: new Date(), timeZone });
     // Everyday facts from plain chat (family names, interests) are saved in the
     // background and already feed the next reply through the system prompt.
-    const autoMemory = plainTextChat && tool === "chat"
+    const autoMemory = plainTextChat && tool === "chat" && p.auto_memory_enabled === true
       ? rememberAutoFacts(db, id, prompt)
       : Promise.resolve([]);
     // Web and chat build their user turn the same way as the gateway.
@@ -608,6 +637,9 @@ async function work(
     }
     if (!cleaned) throw Error("EMPTY");
     result.text = cleaned;
+    // Remember which saved memories actually fed this reply (for «چرا اینو گفتی؟»).
+    const useRows = memories.length ? await loadMemoryRows(db, id) : [];
+    await recordMemoryUse(db, id, chat, usedMemories(prompt || input, result.text, useRows), prompt || input);
     const { error } = await db.from("telegram_chat_messages").insert({
       telegram_user_id: id,
       telegram_chat_id: chat,

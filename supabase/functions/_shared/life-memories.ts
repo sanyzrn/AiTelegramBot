@@ -14,18 +14,32 @@ export function cleanFact(raw: string): string | null {
   return fact;
 }
 
+export type MemoryRow = { id: number; fact: string; source_kind?: string | null; source_ref?: string | null };
+
+export async function loadMemoryRows(
+  // deno-lint-ignore no-explicit-any
+  db: any,
+  id: number,
+): Promise<MemoryRow[]> {
+  try {
+    const { data, error } = await db.from("saeed_ai_memories")
+      .select("id,fact,source_kind,source_ref").eq("telegram_user_id", id).order("id").limit(MAX_MEMORIES);
+    if (error) return [];
+    return (data || []).map((x: MemoryRow) => ({
+      id: Number(x.id), fact: String(x.fact),
+      source_kind: x.source_kind ?? null, source_ref: x.source_ref ?? null,
+    }));
+  } catch {
+    return [];
+  }
+}
+
 export async function loadMemories(
   // deno-lint-ignore no-explicit-any
   db: any,
   id: number,
 ): Promise<string[]> {
-  try {
-    const { data, error } = await db.from("saeed_ai_memories").select("fact").eq("telegram_user_id", id).order("id").limit(MAX_MEMORIES);
-    if (error) return [];
-    return (data || []).map((x: { fact: string }) => String(x.fact));
-  } catch {
-    return [];
-  }
+  return (await loadMemoryRows(db, id)).map((x) => x.fact);
 }
 
 export async function addMemory(c: LifeContext, id: number, chat: number, raw: string): Promise<boolean> {
@@ -41,7 +55,9 @@ export async function addMemory(c: LifeContext, id: number, chat: number, raw: s
     await c.send(chat, `🧠 حافظه‌ت پره (حداکثر ${faDigits(MAX_MEMORIES)} مورد). با «حافظه‌هام» چند تا رو پاک کن.`);
     return true;
   }
-  const { data, error } = await c.db.from("saeed_ai_memories").upsert({ telegram_user_id: id, fact }, { onConflict: "telegram_user_id,fact", ignoreDuplicates: true }).select("id");
+  const { data, error } = await c.db.from("saeed_ai_memories").upsert({
+    telegram_user_id: id, fact, source_kind: "explicit", updated_at: new Date().toISOString(),
+  }, { onConflict: "telegram_user_id,fact", ignoreDuplicates: true }).select("id");
   if (error) throw Error("MEMORY_SAVE");
   await c.send(chat, data?.length
     ? `🧠 باشه، یادم می‌مونه: «${fact}»\nهر وقت خواستی با «حافظه‌هام» ببین یا پاکش کن.`
@@ -59,7 +75,7 @@ export async function renderMemories(c: LifeContext, id: number, chat: number, m
     chat_id: chat,
     text: items.length
       ? "🧠 چیزهایی که خواستی یادم بمونه:\n" + items.map((x: { fact: string }) => `▫️ ${x.fact}`).join("\n") +
-        "\n\nاز گفتگوها هم چیزهای مهم (مثل اسم فرزند و علاقه‌ها) خودکار ذخیره می‌شن؛ هر کدوم رو نخواستی پاکش کن."
+        "\n\nحافظهٔ خودکار پیش‌فرض خاموشه؛ با «حافظه خودکار روشن» می‌تونی فعالش کنی. با «چرا اینو گفتی؟» هم می‌بینی به کدوم مورد تکیه کردم."
       : "🧠 هنوز چیزی ازت یادم نیست. بگو «یادت باشه من قهوه بدون شکر دوست دارم» تا توی جواب‌هام در نظرش بگیرم.",
     ...(rows.length ? { reply_markup: { inline_keyboard: rows } } : {}),
   }, messageId);

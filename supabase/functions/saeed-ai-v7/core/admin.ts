@@ -19,7 +19,7 @@ import {
   readBroadcastRecipients,
 } from "../../_shared/broadcast.ts";
 
-export type Pref = { telegram_user_id: number; tone: string; answer_length: string; language: string; pending_tool: string; keyboard_page: string };
+export type Pref = { telegram_user_id: number; tone: string; answer_length: string; language: string; pending_tool: string; keyboard_page: string; auto_memory_enabled?: boolean; pending_ref?: number | null };
 
 export async function pref(id: number): Promise<Pref> {
   const { data, error } = await db
@@ -36,11 +36,13 @@ export async function pref(id: number): Promise<Pref> {
       language: "fa",
       pending_tool: "chat",
       keyboard_page: "home",
+      auto_memory_enabled: false,
+      pending_ref: null,
     }
   );
 }
 
-const PREF_COLUMNS = "telegram_user_id,tone,answer_length,language,pending_tool,keyboard_page";
+const PREF_COLUMNS = "telegram_user_id,tone,answer_length,language,pending_tool,keyboard_page,auto_memory_enabled,pending_ref";
 
 /**
  * Partial update of only the changed columns; a whole-row read-modify-write

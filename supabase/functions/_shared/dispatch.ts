@@ -14,6 +14,7 @@ import { marketTriggered, rainLikely } from "./life-watchers.ts";
 import { buildWeekly } from "./life-weekly.ts";
 import { runSweep, shouldSweep } from "./sweep.ts";
 import { formatReminder } from "./reminder-tone.ts";
+import { formatLiveSource, isStale } from "./live-sources.ts";
 
 export type DispatchDeps = {
   // deno-lint-ignore no-explicit-any
@@ -360,15 +361,22 @@ export async function dispatchWatchers(deps: DispatchDeps, cache: Cache = tickCa
       .eq("active", true).in("kind", ["usd_above", "usd_below", "gold_above", "gold_below"]).limit(200);
     if (error) throw Error("WATCH_READ");
     if ((market || []).length) {
-      const quote = (await cache.market())?.values;
+      const marketData = await cache.market();
+      const quote = marketData?.values;
       for (const w of market || []) {
         if (!quote || !marketTriggered(w.kind, Number(w.threshold), quote)) continue;
         if (!await cache.access(Number(w.telegram_user_id))) continue;
         const startedAt = await claimWatcher(db, w, now);
         if (!startedAt) continue;
         const value = w.kind.startsWith("usd") ? quote.usd : quote.gold;
+        const prov = marketData
+          ? "\n" + formatLiveSource({
+            title: "منبع: Navasan-API، غیررسمی", uri: marketData.source, publishedAt: marketData.updatedAt,
+            stale: isStale(marketData.updatedAt, now, 6 * 3600000),
+          }, now)
+          : "";
         try {
-          await deps.send(Number(w.telegram_chat_id), `🔔 هشدار: ${w.note}!\nنرخ فعلی: ${Number(value).toLocaleString("fa-IR")} تومان (منبع: Navasan-API، غیررسمی)`);
+          await deps.send(Number(w.telegram_chat_id), `🔔 هشدار: ${w.note}!\nنرخ فعلی: ${Number(value).toLocaleString("fa-IR")} تومان (منبع: Navasan-API، غیررسمی)` + prov);
         } catch (e) {
           await releaseWatcher(db, w.id, startedAt, now);
           console.error("WATCH_SEND", w.id, e instanceof Error ? e.message.slice(0, 60) : "UNKNOWN");
@@ -403,7 +411,11 @@ export async function dispatchWatchers(deps: DispatchDeps, cache: Cache = tickCa
     const startedAt = await claimWatcher(db, w, now);
     if (!startedAt) continue;
     try {
-      await deps.send(Number(w.telegram_chat_id), `☔ ${w.note}\nاحتمال بارش امروز در ${city.label}: ${Math.round(weather.values.rain).toLocaleString("fa-IR")}٪ (منبع: Open-Meteo)`);
+      await deps.send(
+        Number(w.telegram_chat_id),
+        `☔ ${w.note}\nاحتمال بارش امروز در ${city.label}: ${Math.round(weather.values.rain).toLocaleString("fa-IR")}٪ (منبع: Open-Meteo)\n` +
+          formatLiveSource({ title: "منبع: Open-Meteo", uri: weather.source, publishedAt: weather.updatedAt }, now, tz),
+      );
     } catch (e) {
       await releaseWatcher(db, w.id, startedAt, now);
       console.error("WATCH_SEND", w.id, e instanceof Error ? e.message.slice(0, 60) : "UNKNOWN");

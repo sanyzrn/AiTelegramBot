@@ -11,6 +11,10 @@ import { renderCalendar } from "./life-calendar.ts";
 import { addWatcher, listWatchers, watcherCallback } from "./life-watchers.ts";
 import { weeklyCommand } from "./life-weekly.ts";
 import { receiptCallback } from "./receipt.ts";
+import { dayCardCallback, renderDayCard } from "./day-card.ts";
+import { autoMemoryCommand, handleMemoryEditInput, startMemoryEdit, whyMemory } from "./memory-visible.ts";
+import { archiveSearch, openSearchHit, type SearchKind } from "./archive-search.ts";
+import { handleInboxEditInput, inboxCallback } from "./inbox.ts";
 import { isValidTimeZone, timeZoneLabel, userTimeZone } from "./timezone.ts";
 import { faDigits } from "./format.ts";
 /** Private-chat life utilities. All mutations are scoped to their Telegram owner. */
@@ -165,6 +169,26 @@ async function briefingMessage(c: LifeContext, id: number, chat: number, msg: st
 export async function handleLifeMessage(c: LifeContext, id: number, chat: number, text: string, update: number): Promise<boolean> {
   const msg = text.trim();
   if (!msg) return false;
+  // Pending edit flows consume the next text message before any other command.
+  if (await handleMemoryEditInput(c, id, chat, msg)) return true;
+  if (await handleInboxEditInput(c, id, chat, msg)) return true;
+  if (RX.autoMemory.test(msg)) {
+    await autoMemoryCommand(c, id, chat, msg);
+    return true;
+  }
+  if (RX.whyMemory.test(msg)) {
+    await whyMemory(c, id, chat);
+    return true;
+  }
+  if (RX.dayCard.test(msg)) {
+    await renderDayCard(c, id, chat);
+    return true;
+  }
+  const archiveCmd = /^(?:\/find|پیدا\s*کن)\s+(.+)$/iu.exec(msg);
+  if (archiveCmd) {
+    await archiveSearch(c, id, chat, archiveCmd[1]);
+    return true;
+  }
   if (RX.briefingTest.test(msg)) {
     const { data: pref } = await c.db.from("saeed_ai_briefing_preferences").select("city_lat,city_lon,city_label").eq("telegram_user_id", id).maybeSingle();
     const city: CityRef | null = pref?.city_lat !== null && pref?.city_lat !== undefined ? { lat: Number(pref.city_lat), lon: Number(pref.city_lon), label: String(pref.city_label || "شهر تو") } : null;
@@ -279,6 +303,38 @@ const CALLBACK_ACTIONS: Record<string, string[]> = {
 };
 
 export async function handleLifeCallback(c: LifeContext, id: number, chat: number, callback: string, messageId?: number): Promise<boolean> {
+  // Day-card actions refresh the same card and never send duplicate success bubbles.
+  const day = /^day:(tdone|tmorrow|rsnooze):(\d{1,16})$/.exec(callback);
+  if (day) {
+    const key = safeId(day[2]);
+    if (Number.isSafeInteger(key)) await dayCardCallback(c, id, chat, day[1] as "tdone" | "tmorrow" | "rsnooze", key, messageId);
+    return true;
+  }
+  // Inbox draft callbacks: inbox:<action>:<draftId>[:<index>].
+  if (callback.startsWith("inbox:")) {
+    const parts = callback.split(":");
+    const action = parts[1] || "";
+    if (!["toggle", "edit", "ok", "no", "undo"].includes(action)) return true;
+    const key = safeId(parts[2] || "");
+    if (!Number.isSafeInteger(key)) return true;
+    const idx = parts[3] !== undefined ? Number(parts[3]) : NaN;
+    await inboxCallback(c, id, chat, action, key, idx, messageId);
+    return true;
+  }
+  // Visible memory edit asks for the replacement text (delete uses mem:delete).
+  const memEdit = /^mem:edit:(\d{1,16})$/.exec(callback);
+  if (memEdit) {
+    const key = safeId(memEdit[1]);
+    if (Number.isSafeInteger(key)) await startMemoryEdit(c, id, chat, key);
+    return true;
+  }
+  // Search result detail: find:open:<kind>:<id>.
+  const open = /^find:open:(note|task|reminder|expense|memory|shopping|watcher|message):(\d{1,16})$/.exec(callback);
+  if (open) {
+    const key = safeId(open[2]);
+    if (Number.isSafeInteger(key)) await openSearchHit(c, id, chat, open[1] as SearchKind, key);
+    return true;
+  }
   const m = /^(task|shop|reminder|exp|mem|watch|rcpt):(done|delete|undo|snooze|cancel|clear|ok|no):(\d{1,16})$/.exec(callback);
   if (!m) return false;
   // Only real button pairs are honoured; a forged «task:clear» must not act like undo.

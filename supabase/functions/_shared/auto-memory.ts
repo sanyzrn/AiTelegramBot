@@ -148,7 +148,7 @@ export async function rememberAutoFacts(
     const fresh = facts.filter((f) => !existing.has(f)).slice(0, room);
     if (!fresh.length) return [];
     const { error: saveError } = await db.from("saeed_ai_memories")
-      .upsert(fresh.map((fact) => ({ telegram_user_id: id, fact })), { onConflict: "telegram_user_id,fact", ignoreDuplicates: true });
+      .upsert(fresh.map((fact) => ({ telegram_user_id: id, fact, source_kind: "auto", source_ref: "chat" })), { onConflict: "telegram_user_id,fact", ignoreDuplicates: true });
     if (saveError) return [];
     return fresh;
   } catch {

@@ -25,6 +25,8 @@ import { maybeAlertAdminFailure } from "../../_shared/error-monitor.ts";
 import { answerKeyboardMarkup } from "../../_shared/answer-actions.ts";
 import { maybeCelebrateStreak } from "../../_shared/streak.ts";
 import { rememberAutoFacts } from "../../_shared/auto-memory.ts";
+import { loadMemoryRows } from "../../_shared/life-memories.ts";
+import { recordMemoryUse, usedMemories } from "../../_shared/memory-visible.ts";
 import {
   checkUsage,
   claimUsageWarning,
@@ -34,7 +36,7 @@ import {
   usageWarningMessage,
 } from "../../_shared/usage.ts";
 
-type PrefFields = { tone: string; answer_length: string; language: string; pending_tool: string };
+type PrefFields = { tone: string; answer_length: string; language: string; pending_tool: string; auto_memory_enabled?: boolean };
 type UserAi = Awaited<ReturnType<typeof userConfig>>;
 /** The gateway already read these for routing; reusing them removes 2-3 round trips per reply. */
 export type ReplyPreload = {
@@ -62,7 +64,7 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
       ? Promise.resolve({ data: preload.pref, error: null })
       : db
           .from("telegram_bot_preferences")
-          .select("tone,answer_length,language,pending_tool")
+          .select("tone,answer_length,language,pending_tool,auto_memory_enabled")
           .eq("telegram_user_id", id)
           .maybeSingle(),
     preload?.ai ? Promise.resolve(preload.ai) : userConfig(id),
@@ -73,6 +75,7 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
     answer_length: "balanced",
     language: "fa",
     pending_tool: "chat",
+    auto_memory_enabled: false,
     ...(prefRead.data || {}),
   };
   if (forcedTool === "web") pref.pending_tool = "web";
@@ -183,7 +186,7 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
       // Same system prompt as the processor; known memories and the local
       // date/time are included so the model never guesses them. Everyday facts
       // (family names, interests) are saved in the background for later replies.
-      const autoMemory = pref.pending_tool === "chat"
+      const autoMemory = pref.pending_tool === "chat" && pref.auto_memory_enabled === true
         ? rememberAutoFacts(db, id, prompt)
         : Promise.resolve([]);
       const system = systemPrompt(pref, memories, { now: new Date(), timeZone });
@@ -223,6 +226,8 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
       if (!answer.trim()) throw Error("EMPTY");
       answer = cleanAnswer(answer, prompt);
       if (!answer.trim()) throw Error("EMPTY");
+      const useRows = memories.length ? await loadMemoryRows(db, id) : [];
+      await recordMemoryUse(db, id, chatId, usedMemories(prompt, answer, useRows), prompt);
       const saved = await db.from("telegram_chat_messages").insert({
         telegram_user_id: id,
         telegram_chat_id: chatId,
