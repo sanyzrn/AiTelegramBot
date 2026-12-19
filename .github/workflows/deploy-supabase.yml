@@ -67,7 +67,7 @@ jobs:
           grep -Fq 'X-Telegram-Bot-Api-Secret-Token' supabase/functions/saeed-ai-ui/index.ts
           grep -Fq 'X-Saeed-Cron-Secret' supabase/functions/saeed-ai-reminders/index.ts
           grep -Fq 'saeed_ai_authenticate_reminder_cron' supabase/functions/saeed-ai-reminders/index.ts
-          for migration in 20260917000000_saeed_ai_base_schema.sql 20260920090000_saeed_ai_reminders_tasks.sql 20260920205000_saeed_ai_v8_preference_states.sql 20260920205100_saeed_ai_v8_vault_cron_auth.sql 20260921040749_saeed_ai_v91_keyboard_page_states.sql 20260921120000_saeed_ai_v93_briefing_city.sql 20260922120000_saeed_ai_v10_life_upgrades.sql; do
+          for migration in 20260917000000_saeed_ai_base_schema.sql 20260920090000_saeed_ai_reminders_tasks.sql 20260920205000_saeed_ai_v8_preference_states.sql 20260920205100_saeed_ai_v8_vault_cron_auth.sql 20260921040749_saeed_ai_v91_keyboard_page_states.sql 20260921120000_saeed_ai_v93_briefing_city.sql 20260922120000_saeed_ai_v10_life_upgrades.sql 20261211160000_nexa_v1016_inbox_memory_day_search_sources.sql; do
             test -s "supabase/migrations/$migration"
           done
           for fn in saeed-ai-v7 saeed-ai-ui; do
@@ -104,18 +104,50 @@ jobs:
         run: |
           set -euo pipefail
           # Migrations are applied separately; deploying code ahead of its schema
-          # would break every new feature at runtime. Checked via the Management API.
+          # would break every new feature at runtime. Checked via the Management API:
+          # the version marker alone is not enough, every table, column and RPC the
+          # five features need must exist too.
+          query="$(cat <<'SQL'
+          select
+            coalesce((
+              select substring(prosrc from '[0-9]{14}')
+              from pg_catalog.pg_proc
+              where proname = 'saeed_ai_schema_version'
+                and pronamespace = 'public'::regnamespace
+            ), 'none') as schema,
+            coalesce((
+              select string_agg(x, ', ' order by x)
+              from unnest(array_remove(array[
+                case when to_regclass('public.saeed_ai_notes') is null then 'table:saeed_ai_notes' end,
+                case when to_regclass('public.saeed_ai_inbox_pending') is null then 'table:saeed_ai_inbox_pending' end,
+                case when to_regclass('public.saeed_ai_memory_uses') is null then 'table:saeed_ai_memory_uses' end,
+                case when to_regprocedure('public.saeed_ai_inbox_confirm(bigint,bigint,bigint,jsonb,timestamptz)') is null then 'function:saeed_ai_inbox_confirm' end,
+                case when to_regprocedure('public.saeed_ai_inbox_undo(bigint,bigint)') is null then 'function:saeed_ai_inbox_undo' end,
+                case when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'telegram_bot_preferences' and column_name = 'auto_memory_enabled') then 'column:telegram_bot_preferences.auto_memory_enabled' end,
+                case when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'telegram_bot_preferences' and column_name = 'pending_ref') then 'column:telegram_bot_preferences.pending_ref' end,
+                case when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'saeed_ai_reminders' and column_name = 'day_snooze_at') then 'column:saeed_ai_reminders.day_snooze_at' end,
+                case when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'saeed_ai_memories' and column_name = 'source_kind') then 'column:saeed_ai_memories.source_kind' end,
+                case when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'saeed_ai_memories' and column_name = 'source_ref') then 'column:saeed_ai_memories.source_ref' end,
+                case when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'saeed_ai_memories' and column_name = 'updated_at') then 'column:saeed_ai_memories.updated_at' end,
+                case when not exists (select 1 from pg_catalog.pg_constraint where conrelid = 'public.telegram_bot_preferences'::regclass and conname = 'telegram_bot_preferences_pending_tool_check' and pg_get_constraintdef(oid) like '%inbox_edit%' and pg_get_constraintdef(oid) like '%memory_edit%') then 'constraint:telegram_bot_preferences_pending_tool_check' end
+              ], null)) as x
+            ), '') as missing
+          SQL
+          )"
+          payload="$(jq -n --arg query "$query" '{query: $query}')"
           status="$(curl --silent --show-error --output response.json --write-out '%{http_code}' \
             -X POST "https://api.supabase.com/v1/projects/${PROJECT_REF}/database/query" \
             -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" -H 'Content-Type: application/json' \
-            --data '{"query":"select coalesce((select substring(prosrc from '"'"'[0-9]{14}'"'"') from pg_catalog.pg_proc where proname = '"'"'saeed_ai_schema_version'"'"' and pronamespace = '"'"'public'"'"'::regnamespace), '"'"'none'"'"') as v"}' || echo 000)"
+            --data "$payload" || echo 000)"
           if [ "$status" != "200" ] && [ "$status" != "201" ]; then
-            echo "::error::Could not verify the live schema version (HTTP $status); verify deploy-token access and apply migrations up to $SCHEMA before retrying."
+            echo "::error::Could not verify the live schema (HTTP $status); verify deploy-token access and apply migrations up to $SCHEMA before retrying."
             exit 1
           fi
-          live="$(jq -r '.[0].v // empty' response.json 2>/dev/null || true)"
+          live="$(jq -r '.[0].schema // empty' response.json 2>/dev/null || true)"
+          missing="$(jq -r '.[0].missing // empty' response.json 2>/dev/null || true)"
           [ "$live" = "$SCHEMA" ] || { echo "::error::Live schema is '${live:-unknown}', code requires $SCHEMA. Apply supabase/migrations first."; exit 1; }
-          echo "PASS: live schema $live"
+          [ -z "$missing" ] || { echo "::error::Live database is missing required objects: $missing. Apply supabase/migrations up to $SCHEMA before deploying."; exit 1; }
+          echo "PASS: live schema $live and all required tables, columns and functions exist"
       - name: Install Supabase CLI
         uses: supabase/setup-cli@v1
         with:

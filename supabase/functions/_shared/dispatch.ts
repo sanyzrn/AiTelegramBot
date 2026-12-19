@@ -369,11 +369,12 @@ export async function dispatchWatchers(deps: DispatchDeps, cache: Cache = tickCa
         const startedAt = await claimWatcher(db, w, now);
         if (!startedAt) continue;
         const value = w.kind.startsWith("usd") ? quote.usd : quote.gold;
+        const tz = await cache.zone(Number(w.telegram_user_id));
         const prov = marketData
           ? "\n" + formatLiveSource({
             title: "منبع: Navasan-API، غیررسمی", uri: marketData.source, publishedAt: marketData.updatedAt,
             stale: isStale(marketData.updatedAt, now, 6 * 3600000),
-          }, now)
+          }, now, tz)
           : "";
         try {
           await deps.send(Number(w.telegram_chat_id), `🔔 هشدار: ${w.note}!\nنرخ فعلی: ${Number(value).toLocaleString("fa-IR")} تومان (منبع: Navasan-API، غیررسمی)` + prov);
@@ -414,7 +415,10 @@ export async function dispatchWatchers(deps: DispatchDeps, cache: Cache = tickCa
       await deps.send(
         Number(w.telegram_chat_id),
         `☔ ${w.note}\nاحتمال بارش امروز در ${city.label}: ${Math.round(weather.values.rain).toLocaleString("fa-IR")}٪ (منبع: Open-Meteo)\n` +
-          formatLiveSource({ title: "منبع: Open-Meteo", uri: weather.source, publishedAt: weather.updatedAt }, now, tz),
+          formatLiveSource({
+            title: "منبع: Open-Meteo", uri: weather.source, publishedAt: weather.updatedAt,
+            stale: isStale(weather.updatedAt, now, 6 * 3600000),
+          }, now, tz),
       );
     } catch (e) {
       await releaseWatcher(db, w.id, startedAt, now);

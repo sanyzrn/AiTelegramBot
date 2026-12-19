@@ -73,7 +73,7 @@ export async function searchRetained(
     }
   };
   await Promise.all([
-    read("saeed_ai_notes", "id,body,source_kind,created_at", (r) => ({
+    read("saeed_ai_notes", "id,body,source_kind,source_ref,created_at", (r) => ({
       kind: "note", id: Number(r.id), title: textOf(r.body).split("\n")[0].slice(0, 70),
       body: textOf(r.body).slice(0, 800), date: textOf(r.created_at),
     })),
@@ -92,7 +92,7 @@ export async function searchRetained(
     })),
     read("saeed_ai_memories", "id,fact,source_kind,created_at", (r) => ({
       kind: "memory", id: Number(r.id), title: textOf(r.fact).slice(0, 70),
-      body: r.source_kind === "explicit" ? "ثبت صریح" : r.source_kind === "auto" ? "ثبت خودکار" : "منبع ثبت نشده",
+      body: r.source_kind === "explicit" ? "ثبت صریح" : r.source_kind === "auto" ? "ثبت خودکار" : "منبع نامعلوم (ثبت نشده)",
       date: textOf(r.created_at),
     })),
     read("saeed_ai_shopping", "id,item,done,created_at", (r) => ({
@@ -155,6 +155,15 @@ const OPEN_TABLE: Record<SearchKind, { table: string; cols: string }> = {
   message: { table: "telegram_chat_messages", cols: "id,role,body,created_at" },
 };
 
+/** A stored reference to the user's own Telegram message: tg:<chat_id>:<message_id>. */
+export function parseTelegramRef(ref: unknown): { chatId: number; messageId: number } | null {
+  const m = /^tg:(-?\d{1,20}):(\d{1,20})$/.exec(String(ref ?? "").trim());
+  if (!m) return null;
+  const chatId = Number(m[1]), messageId = Number(m[2]);
+  if (!Number.isSafeInteger(chatId) || chatId === 0 || !Number.isSafeInteger(messageId) || messageId <= 0) return null;
+  return { chatId, messageId };
+}
+
 export async function openSearchHit(c: LifeContext, id: number, chat: number, kind: SearchKind, key: number) {
   const spec = OPEN_TABLE[kind];
   if (!spec) return;
@@ -167,18 +176,36 @@ export async function openSearchHit(c: LifeContext, id: number, chat: number, ki
   }
   const tz = await userTimeZone(c.db, id);
   const date = data.created_at ? formatLocal(new Date(data.created_at), tz) : "تاریخ ثبت نشده";
+  // If this note points at the user's own Telegram message/file, open that exact
+  // message by copying it back to this chat. Never guess or fabricate a link.
+  if (kind === "note") {
+    const ref = parseTelegramRef(data.source_ref);
+    if (ref && ref.chatId === chat) {
+      try {
+        await c.tg("copyMessage", { chat_id: chat, from_chat_id: chat, message_id: ref.messageId });
+      } catch (e) {
+        console.error("ARCHIVE_OPEN_REF", String(e).slice(0, 60));
+        await c.send(chat, "⚠️ پیام/فایل اصلی این یادداشت دیگه در تلگرام در دسترس نیست؛ فقط متن ذخیره‌شده موجوده:\n📅 " + date + "\n\n" + textOf(data.body).slice(0, 3000));
+        return;
+      }
+      // Show the saved note text too, so the user can read it without opening media.
+      await c.send(chat, `📝 یادداشت (پیام اصلی هم بالا باز شد)\n📅 ${date}\n\n${textOf(data.body).slice(0, 3000)}`);
+      return;
+    }
+  }
   let title = KIND_LABEL[kind];
   let body = "";
   if (kind === "note") { title = "📝 یادداشت"; body = textOf(data.body); }
   else if (kind === "task") { title = "✅ کار"; body = `${data.task}\nوضعیت: ${data.done ? "انجام‌شده" : "باز"}${data.due_at ? `\nموعد: ${formatLocal(new Date(data.due_at), tz)}` : ""}`; }
   else if (kind === "reminder") { title = "⏰ یادآور"; body = `${data.note}\nزمان: ${formatLocal(new Date(data.remind_at), tz)}`; }
   else if (kind === "expense") { title = "💰 خرج"; body = `${data.description} — ${Number(data.amount_toman).toLocaleString("fa-IR")} تومان`; }
-  else if (kind === "memory") { title = "🧠 حافظه"; body = `${data.fact}\nمنبع: ${data.source_kind === "explicit" ? "ثبت صریح خودت" : data.source_kind === "auto" ? "ثبت خودکار" : "منبع دقیقش ثبت نشده"}`; }
+  else if (kind === "memory") { title = "🧠 حافظه"; body = `${data.fact}\nمنبع: ${data.source_kind === "explicit" ? "ثبت صریح خودت" : data.source_kind === "auto" ? "ثبت خودکار" : "منبع نامعلوم (ثبت نشده)"}`; }
   else if (kind === "shopping") { title = "🛒 خرید"; body = `${data.item} (${data.done ? "خریده‌شده" : "باز"})`; }
   else if (kind === "watcher") { title = "🔔 هشدار"; body = `${data.note} (${data.active ? "فعال" : "غیرفعال"})`; }
   else if (kind === "message") {
     title = data.role === "model" ? "💬 پاسخ بات" : "💬 پیام خودت";
-    body = `${textOf(data.body)}\n\n(بازکردن مستقیم همین پیام در تلگرام از این بات ممکن نیست؛ متن ذخیره‌شده‌اش همینه.)`;
+    body = textOf(data.body);
   }
-  await c.send(chat, `${title}\n📅 ${date}\n\n${body.slice(0, 3500)}`);
+  const tail = "\n\n(مرجع معتبر پیام یا فایل اصلی برای این مورد ذخیره نشده؛ فقط همین متن ذخیره‌شده موجوده.)";
+  await c.send(chat, `${title}\n📅 ${date}\n\n${body.slice(0, 3500)}${tail}`);
 }

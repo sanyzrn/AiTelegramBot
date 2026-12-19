@@ -19,10 +19,17 @@ DO $$ BEGIN
   ASSERT public.saeed_ai_rate_hit(7, 2); ASSERT public.saeed_ai_rate_hit(7, 2); ASSERT NOT public.saeed_ai_rate_hit(7, 2), 'rate limit';
 END $$;
 
--- Preferences accept every v10 page and tool; unknown values are rejected.
+-- Preferences accept every v10 page and tool plus the new edit states; unknown values are rejected.
 INSERT INTO public.telegram_bot_preferences (telegram_user_id, pending_tool, keyboard_page) VALUES (42, 'receipt', 'life');
-DO $$ BEGIN
+INSERT INTO public.telegram_bot_preferences (telegram_user_id, pending_tool) VALUES (44, 'inbox_edit');
+UPDATE public.telegram_bot_preferences SET pending_tool = 'memory_edit' WHERE telegram_user_id = 44;
+DO $$ DECLARE v boolean; BEGIN
+  SELECT auto_memory_enabled INTO v FROM public.telegram_bot_preferences WHERE telegram_user_id = 44;
+  ASSERT v = false, 'auto memory defaults off';
+  ASSERT to_regclass('public.saeed_ai_notes') IS NOT NULL AND to_regclass('public.saeed_ai_inbox_pending') IS NOT NULL AND to_regclass('public.saeed_ai_memory_uses') IS NOT NULL, 'feature tables exist';
   BEGIN UPDATE public.telegram_bot_preferences SET keyboard_page = 'nope' WHERE telegram_user_id = 42; RAISE EXCEPTION 'bad page accepted';
+  EXCEPTION WHEN check_violation THEN NULL; END;
+  BEGIN UPDATE public.telegram_bot_preferences SET pending_tool = 'nope' WHERE telegram_user_id = 42; RAISE EXCEPTION 'bad tool accepted';
   EXCEPTION WHEN check_violation THEN NULL; END;
 END $$;
 
@@ -107,7 +114,7 @@ BEGIN
   ASSERT NOT has_table_privilege('anon','public.nexa_admin_api_keys','SELECT'), 'metadata private';
 END $$;
 
-DO $$ BEGIN ASSERT public.saeed_ai_schema_version() = '20261211150000', 'schema version'; END $$;
+DO $$ BEGIN ASSERT public.saeed_ai_schema_version() = '20261211160000', 'schema version'; END $$;
 DO $$ BEGIN ASSERT (SELECT count(*) FROM cron.job WHERE jobname IN ('telegram-chat-expire-15m','saeed-ai-v6-private-retention','saeed-ai-quota-prune','saeed-ai-reminders-every-minute')) = 4, 'cron jobs'; END $$;
 DO $$ BEGIN INSERT INTO public.telegram_bot_preferences (telegram_user_id, keyboard_page) VALUES (43, 'guide'); END $$;
 -- Scheduled AI recovery consumes stale receipts once, not intact workers.

@@ -455,6 +455,7 @@ Deno.serve(async (req) => {
           await send(user.id, "🐢 یکم آروم‌تر حاجی! چند ثانیه صبر کن و دوباره بفرست. 😅");
           return;
         }
+        if (prefRead.error) throw Error("PREF");
         if (isAdmin && adminFlow.data?.pending_action) return await forward(update);
         const p = prefRead.data;
         // «حالت شاعر» / «حالت مربی» … switches the saved tone (an existing

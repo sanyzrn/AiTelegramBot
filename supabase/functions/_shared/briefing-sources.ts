@@ -71,9 +71,11 @@ export async function fetchCityWeather(city: CityRef, fetcher: Fetcher = fetch, 
     const label = String(city.label || 'شهر تو').slice(0, 80);
     const updatedRaw = String(j.current?.time || '');
     const updatedMs = Date.parse(updatedRaw);
+    const stale = Number.isFinite(updatedMs) && now - updatedMs > 6 * 3600000;
     return {
-      line: `🌤 هوای ${label}: الان ${fa(temp)}°، از ${fa(low)}° تا ${fa(high)}°؛ احتمال بارش تا ${fa(rain)}٪. پیشنهاد: ${clothingTip(low, high, rain)}.\nمنبع هوا: Open-Meteo (پیش‌بینی، نه مشاهده قطعی)\n🔗 ${weatherSource}\n⏱ زمان بررسی: ${faStamp(now)}` +
-        (Number.isFinite(updatedMs) ? `\n🕒 زمان به‌روزرسانی داده: ${faStamp(updatedMs)}` : '\n🕒 زمان به‌روزرسانی داده منبع مشخص نیست'),
+      line: `🌤 هوای ${label}: الان ${fa(temp)}°، از ${fa(low)}° تا ${fa(high)}°؛ احتمال بارش تا ${fa(rain)}٪. پیشنهاد: ${clothingTip(low, high, rain)}.\nمنبع هوا: Open-Meteo (پیش‌بینی، نه مشاهده قطعی)\n🔗 ${weatherSource}\n⏱ زمان بررسی: ${faStamp(now, tz)}` +
+        (Number.isFinite(updatedMs) ? `\n🕒 زمان به‌روزرسانی داده: ${faStamp(updatedMs, tz)}` : '\n🕒 زمان به‌روزرسانی داده منبع مشخص نیست') +
+        (stale ? '\n⚠️ دادهٔ هوا قدیمی است؛ قبل از تصمیم دوباره بررسی کن.' : ''),
       source: weatherSource, updatedAt: updatedRaw || today,
       values: { temp, low, high, rain, clothing: clothingTip(low, high, rain) },
     };

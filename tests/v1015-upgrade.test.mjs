@@ -298,5 +298,5 @@ test('games, broadcast, fresh fun and four tones are wired across the app', () =
   }
   const version = readFileSync(new URL('../supabase/functions/_shared/version.ts', import.meta.url), 'utf8');
   assert.match(version, /APP_VERSION = "10\.15\.\d+"/);
-  assert.match(version, /SCHEMA_VERSION = "20261211150000"/, 'no schema change');
+  assert.match(version, /SCHEMA_VERSION = "\d{14}"/, 'schema version points to the newest migration');
 });

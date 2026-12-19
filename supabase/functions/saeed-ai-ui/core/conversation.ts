@@ -203,6 +203,8 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
             system,
             s,
             keys,
+            fetch,
+            { timeZone },
           );
           answer = r.text;
           usage = r.usage;

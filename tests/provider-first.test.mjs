@@ -260,7 +260,7 @@ test('both entrypoints boot when only an OpenRouter key exists', () => {
 test('work.ts wires the capability gate and provider-aware calls', () => {
   const work = read('supabase/functions/saeed-ai-v7/core/work.ts');
   assert.match(work, /rejectUnsupported/, 'capability gate exists');
-  assert.match(work, /groundedSearch\(input, system, s, aiKeys\)/, 'web tool passes the active config and the current user keys');
+  assert.match(work, /groundedSearch\(input, system, s, aiKeys(?:, fetch, \{ timeZone \})?\)/, 'web tool passes the active config and the current user keys');
   assert.match(work, /s\.chatSearch && s\.provider === "gemini"/, 'chat grounding is Gemini-only by design');
   assert.match(work, /TTS_PROVIDER/, 'voice-out explains itself when the active provider cannot synthesize');
   assert.doesNotMatch(work, /pickSearchModel/, 'search model picking lives in the search module only');

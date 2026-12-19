@@ -154,6 +154,7 @@ export async function groundedSearch(
   cfg: ProviderCfg,
   keys: { gemini: string; openrouter?: string; custom?: string },
   fetcher: Fetcher = fetch,
+  opts: { timeZone?: string } = {},
 ): Promise<GroundedResult> {
   // A generic OpenAI-compatible server has no standard web-search tool, so no
   // verifiable sources can exist: refuse instead of presenting an unsourced answer.
@@ -169,7 +170,7 @@ export async function groundedSearch(
       console.error("SEARCH_NO_GROUNDING", JSON.stringify({ model, provider: "openrouter" }));
       throw Error("SEARCH_NO_SOURCES");
     }
-    return { text: text + formatSources(sources, { checkedAt: Date.now() }), usage, model, provider: "openrouter" };
+    return { text: text + formatSources(sources, { checkedAt: Date.now(), tz: opts.timeZone }), usage, model, provider: "openrouter" };
   }
   if (!keys.gemini) throw Error("AI_KEY_GEMINI");
   const primary = pickSearchModel(cfg.search);
@@ -218,7 +219,7 @@ export async function groundedSearch(
           continue;
         }
         return {
-          text: text + formatSources(sources, { checkedAt: Date.now() }),
+          text: text + formatSources(sources, { checkedAt: Date.now(), tz: opts.timeZone }),
           usage: {
             input: j.usageMetadata?.promptTokenCount,
             output: j.usageMetadata?.candidatesTokenCount,

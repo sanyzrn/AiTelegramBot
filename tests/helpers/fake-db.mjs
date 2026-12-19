@@ -96,9 +96,90 @@ export function fakeDb(seed = {}, { rpc = {} } = {}) {
     }
     then(res, rej) { return Promise.resolve().then(() => this.run()).then(res, rej); }
   }
+  const pushRow = (table, row) => {
+    const full = { id: nextId(table), created_at: new Date().toISOString(), ...DEFAULTS[table], ...row };
+    rows(table).push(full);
+    return { ...full };
+  };
+  /** Mirrors the transactional SQL RPCs so behavioral tests use the same contract. */
+  const inboxRpc = {
+    saeed_ai_inbox_confirm: (args) => {
+      const id = Number(args.p_id), uid = Number(args.p_user_id), chat = Number(args.p_chat_id);
+      const nowMs = Date.parse(String(args.p_now || new Date().toISOString()));
+      const draft = rows('saeed_ai_inbox_pending').find((r) => r.id === id && r.telegram_user_id === uid);
+      if (!draft || draft.telegram_chat_id !== chat) return { data: { status: 'missing' }, error: null };
+      const items = Array.isArray(args.p_items) ? args.p_items : [];
+      if (Date.parse(String(draft.expires_at)) <= nowMs) return { data: { status: 'expired', items: draft.items }, error: null };
+      if (draft.status === 'done') return { data: { status: 'done', items: draft.items, skipped: [] }, error: null };
+      if (draft.status === 'undone' || draft.status === 'canceled') return { data: { status: draft.status, items: draft.items }, error: null };
+      const updatedMs = Date.parse(String(draft.updated_at || ''));
+      if (draft.status === 'processing' && Number.isFinite(updatedMs) && updatedMs > nowMs - 120000) {
+        return { data: { status: 'processing', items: draft.items }, error: null };
+      }
+      if (!['pending', 'processing'].includes(draft.status)) return { data: { status: draft.status, items: draft.items }, error: null };
+      const out = [], skipped = [];
+      items.forEach((raw, idx) => {
+        const item = { ...raw };
+        if (item.saved || !item.selected || item.ambiguous) { out.push(item); return; }
+        const text = String(item.text || '').replace(/\s+/g, ' ').trim();
+        let saved = null;
+        if (item.kind === 'note') {
+          const body = text.slice(0, 2000);
+          if (!body) { skipped.push(item.text); out.push(item); return; }
+          const ref = draft.source_message_id != null ? `tg:${chat}:${draft.source_message_id}` : `inbox:${id}:${idx}`;
+          let existing = rows('saeed_ai_notes').find((r) => r.telegram_user_id === uid && r.source_ref === ref);
+          if (!existing) existing = pushRow('saeed_ai_notes', { telegram_user_id: uid, body, source_kind: draft.source_kind, source_ref: ref, updated_at: new Date().toISOString() });
+          saved = { table: 'saeed_ai_notes', id: existing.id };
+        } else if (item.kind === 'task') {
+          const task = text.slice(0, 200);
+          if (!task) { skipped.push(item.text); out.push(item); return; }
+          const row = pushRow('saeed_ai_tasks', { telegram_user_id: uid, task, done: false, priority: 2 });
+          saved = { table: 'saeed_ai_tasks', id: row.id };
+        } else if (item.kind === 'reminder') {
+          const at = item.remind_at ? Date.parse(item.remind_at) : NaN;
+          if (!Number.isFinite(at) || at <= nowMs) { skipped.push(`${item.text} (زمانش گذشته یا نامعتبره)`); out.push(item); return; }
+          const row = pushRow('saeed_ai_reminders', {
+            telegram_user_id: uid, telegram_chat_id: chat, note: text.slice(0, 300),
+            remind_at: new Date(at).toISOString(), repeat_rule: 'none', sent: false, canceled: false, status: 'pending',
+          });
+          saved = { table: 'saeed_ai_reminders', id: row.id };
+        } else if (item.kind === 'expense') {
+          const rawAmount = String(item.amount_toman || '');
+          const amount = /^\d{1,15}$/.test(rawAmount) ? BigInt(rawAmount) : 0n;
+          if (amount <= 0n || amount >= 1000000000000n) { skipped.push(item.text); out.push(item); return; }
+          const row = pushRow('saeed_ai_expenses', {
+            telegram_user_id: uid, telegram_chat_id: chat, description: text.slice(0, 200), amount_toman: amount.toString(),
+          });
+          saved = { table: 'saeed_ai_expenses', id: row.id };
+        }
+        if (saved) { item.saved = saved; out.push(item); } else out.push(item);
+      });
+      Object.assign(draft, { items: out, status: 'done', editing_index: null, updated_at: new Date(nowMs).toISOString() });
+      return { data: { status: 'done', items: out, skipped }, error: null };
+    },
+    saeed_ai_inbox_undo: (args) => {
+      const id = Number(args.p_id), uid = Number(args.p_user_id);
+      const draft = rows('saeed_ai_inbox_pending').find((r) => r.id === id && r.telegram_user_id === uid);
+      if (!draft) return { data: { status: 'missing' }, error: null };
+      if (draft.status === 'undone') return { data: { status: 'undone', items: draft.items, deleted: 0 }, error: null };
+      if (draft.status !== 'done') return { data: { status: draft.status, items: draft.items }, error: null };
+      const allowed = new Set(['saeed_ai_notes', 'saeed_ai_tasks', 'saeed_ai_reminders', 'saeed_ai_expenses']);
+      let deleted = 0;
+      for (const item of Array.isArray(draft.items) ? draft.items : []) {
+        const table = item?.saved?.table, key = Number(item?.saved?.id);
+        if (!allowed.has(table) || !Number.isSafeInteger(key)) continue;
+        const list = rows(table);
+        const keep = list.filter((r) => !(r.id === key && r.telegram_user_id === uid));
+        if (keep.length !== list.length) deleted++;
+        tables.set(table, keep);
+      }
+      Object.assign(draft, { status: 'undone', updated_at: new Date().toISOString() });
+      return { data: { status: 'undone', items: draft.items, deleted }, error: null };
+    },
+  };
   return {
     from: (t) => new Query(t),
-    rpc: async (name, args) => (rpc[name] ? rpc[name](args, { rows }) : { data: null, error: { code: 'NO_RPC' } }),
+    rpc: async (name, args) => (rpc[name] ? rpc[name](args, { rows }) : inboxRpc[name] ? inboxRpc[name](args) : { data: null, error: { code: 'NO_RPC' } }),
     rows,
     log,
   };

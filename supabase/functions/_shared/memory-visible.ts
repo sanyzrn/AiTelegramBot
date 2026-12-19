@@ -21,17 +21,23 @@ export function normalizeWords(text: string): string[] {
     .filter((w) => w.length >= 3 && !STOP.has(w));
 }
 
-/** Memories with a real lexical link to the user's question or the answer. */
+/** Memories with real evidence in the answer itself (not just shared words with
+ *  the question): full fact quoted, a distinctive new word from memory, or two
+ *  new matching words. Prompt overlap alone is never proof of use. */
 export function usedMemories(prompt: string, answer: string, rows: MemoryRow[]): MemoryRow[] {
   const promptWords = new Set(normalizeWords(prompt));
-  const answerNorm = String(answer || "").toLowerCase();
+  const answerWords = new Set(normalizeWords(answer));
+  const answerNorm = normalizeWords(answer).join(" ");
   const used: MemoryRow[] = [];
   for (const row of rows) {
     const words = normalizeWords(row.fact);
     if (!words.length) continue;
-    const inAnswer = words.some((w) => answerNorm.includes(w));
-    const overlap = words.filter((w) => promptWords.has(w)).length;
-    if (inAnswer || overlap >= Math.min(2, words.length)) used.push(row);
+    const factNorm = words.join(" ");
+    const fullFact = factNorm.length >= 6 && answerNorm.includes(factNorm);
+    const matched = words.filter((w) => answerWords.has(w) || answerNorm.includes(w));
+    const newMatches = matched.filter((w) => !promptWords.has(w));
+    const distinctive = newMatches.some((w) => w.length >= 4);
+    if (fullFact || distinctive || newMatches.length >= 2) used.push(row);
   }
   return used.slice(0, 5);
 }
@@ -39,7 +45,7 @@ export function usedMemories(prompt: string, answer: string, rows: MemoryRow[]):
 export function memorySourceText(row: Pick<MemoryRow, "source_kind" | "source_ref">): string {
   if (row.source_kind === "explicit") return "ثبت صریح خودت";
   if (row.source_kind === "auto") return "ثبت خودکار از گفتگوی قبلی";
-  return "منبع دقیقش ثبت نشده";
+  return "نامعلوم (منبع دقیقش ثبت نشده)";
 }
 
 /** Store (replace) the last memory-backed answer for this user/chat. */

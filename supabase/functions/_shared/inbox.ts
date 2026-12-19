@@ -176,6 +176,9 @@ export function inboxPreview(c: LifeContext, id: number, chat: number, row: Reco
   });
   const validSelected = items.filter((x) => x.selected && !x.ambiguous && !x.saved).length;
   if (row.status === "pending" || row.status === "processing") {
+    if (row.status === "processing") {
+      lines.push("\n⚠️ ثبت قبلی کامل نشد. دوباره تأیید کن؛ هیچ موردی دوبار ثبت نمی‌شه.");
+    }
     lines.push("\nفقط موارد تیک‌خورده با تأیید تو ثبت می‌شن؛ بقیه دست‌نخورده می‌مونن.");
     keyboard.push([{ text: `✅ ثبت ${faDigits(validSelected)} مورد`, callback_data: `inbox:ok:${row.id}` }]);
     keyboard.push([{ text: "❌ انصراف", callback_data: `inbox:no:${row.id}` }]);
@@ -314,80 +317,50 @@ export async function inboxCallback(
   }
 
   if (action === "ok") {
-    // Atomic claim: only one tap can move pending -> processing.
-    const { data: claimed, error: claimError } = await c.db.from("saeed_ai_inbox_pending")
-      .update({ status: "processing", updated_at: new Date(now).toISOString() })
-      .eq("id", key).eq("telegram_user_id", id).eq("status", "pending")
-      .gt("expires_at", new Date(now).toISOString()).select("id");
-    if (claimError) throw Error("INBOX_CLAIM");
-    if (!claimed?.length) {
-      // Already confirmed/canceled or a concurrent tap is running: refresh, never resave.
+    // One database transaction claims the draft, inserts every selected item and
+    // marks it done. A failure or disconnect rolls back: no partial rows, no
+    // stuck "processing" draft, and a retry is safe without duplicates.
+    const items = [...(row.items as InboxItem[])];
+    let result: Record<string, unknown> | null = null;
+    try {
+      const { data, error } = await c.db.rpc("saeed_ai_inbox_confirm", {
+        p_id: key, p_user_id: id, p_chat_id: chat, p_items: items,
+        p_now: new Date(now).toISOString(),
+      });
+      if (error) throw error;
+      if (data && typeof data === "object" && !Array.isArray(data)) result = data as Record<string, unknown>;
+      else if (Array.isArray(data) && data[0] && typeof data[0] === "object") result = data[0] as Record<string, unknown>;
+      if (!result) throw Error("INBOX_CONFIRM_EMPTY");
+    } catch (e) {
+      console.error("INBOX_CONFIRM", String(e).slice(0, 60));
+      await c.send(chat, "⚠️ ثبت کامل انجام نشد؛ هیچ موردی ذخیره نشد. دوباره دکمهٔ ثبت رو بزن.");
+      return;
+    }
+    const rpcStatus = String(result.status || "");
+    if (rpcStatus === "missing") {
+      if (messageId) await showView(c, { chat_id: chat, text: "این پیش‌نویس صندوق ورودی پیدا نشد یا متعلق به تو نیست.", reply_markup: { inline_keyboard: [] } }, messageId);
+      else await c.send(chat, "این پیش‌نویس صندوق ورودی پیدا نشد یا متعلق به تو نیست.");
+      return;
+    }
+    if (rpcStatus === "expired") {
+      await showView(c, {
+        chat_id: chat, text: "⌛ این پیش‌نویس منقضی شده؛ چیزی ازش ثبت نکردم.", reply_markup: { inline_keyboard: [] },
+      }, messageId || (row.preview_message_id ? Number(row.preview_message_id) : undefined));
+      return;
+    }
+    if (rpcStatus === "processing") {
+      await c.send(chat, "⏳ ثبت این پیش‌نویس همین الان در حال انجامه؛ چند لحظه بعد دوباره نگاه کن.");
+      return;
+    }
+    if (rpcStatus === "undone" || rpcStatus === "canceled") {
       await renderInboxDraft(c, id, chat, key, messageId);
       return;
     }
-    const items = [...(row.items as InboxItem[])];
-    const saved: string[] = [];
-    const skipped: string[] = [];
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      if (!it.selected || it.ambiguous || it.saved) continue;
-      let savedRef: { table: string; id: number } | null = null;
-      if (it.kind === "note") {
-        const body = clean(it.text).slice(0, 2000);
-        if (body.length < 1) { skipped.push(it.text); continue; }
-        const ref = `inbox:${key}:${i}`;
-        const { data: existing, error: exErr } = await c.db.from("saeed_ai_notes")
-          .select("id").eq("telegram_user_id", id).eq("source_ref", ref).maybeSingle();
-        if (exErr) throw Error("INBOX_NOTE_READ");
-        if (existing?.id) { savedRef = { table: "saeed_ai_notes", id: Number(existing.id) }; }
-        else {
-          const { data, error } = await c.db.from("saeed_ai_notes").insert({
-            telegram_user_id: id, body, source_kind: row.source_kind, source_ref: ref,
-          }).select("id").maybeSingle();
-          if (error || !data?.id) throw Error("INBOX_NOTE_SAVE");
-          savedRef = { table: "saeed_ai_notes", id: Number(data.id) };
-        }
-      } else if (it.kind === "task") {
-        const task = clean(it.text).slice(0, 200);
-        if (!task) { skipped.push(it.text); continue; }
-        const { data, error } = await c.db.from("saeed_ai_tasks").insert({
-          telegram_user_id: id, task, done: false, priority: 2,
-        }).select("id").maybeSingle();
-        if (error || !data?.id) throw Error("INBOX_TASK_SAVE");
-        savedRef = { table: "saeed_ai_tasks", id: Number(data.id) };
-      } else if (it.kind === "reminder") {
-        const at = it.remind_at ? Date.parse(it.remind_at) : NaN;
-        if (!Number.isFinite(at) || at <= now) { skipped.push(`${it.text} (زمانش گذشته یا نامعتبره)`); continue; }
-        const { data, error } = await c.db.from("saeed_ai_reminders").insert({
-          telegram_user_id: id, telegram_chat_id: chat, note: clean(it.text).slice(0, 300),
-          remind_at: new Date(at).toISOString(), repeat_rule: "none",
-        }).select("id").maybeSingle();
-        if (error || !data?.id) throw Error("INBOX_REMINDER_SAVE");
-        savedRef = { table: "saeed_ai_reminders", id: Number(data.id) };
-      } else if (it.kind === "expense") {
-        const amount = it.amount_toman ? BigInt(it.amount_toman) : 0n;
-        if (amount <= 0n) { skipped.push(it.text); continue; }
-        const { data, error } = await c.db.from("saeed_ai_expenses").insert({
-          telegram_user_id: id, telegram_chat_id: chat, description: clean(it.text).slice(0, 200),
-          amount_toman: amount.toString(),
-        }).select("id").maybeSingle();
-        if (error || !data?.id) throw Error("INBOX_EXPENSE_SAVE");
-        savedRef = { table: "saeed_ai_expenses", id: Number(data.id) };
-      }
-      if (savedRef) {
-        items[i] = { ...it, saved: savedRef };
-        saved.push(it.text);
-        // Persist each saved ref so a retried confirmation never duplicates earlier rows.
-        const { error: progErr } = await c.db.from("saeed_ai_inbox_pending")
-          .update({ items, updated_at: new Date().toISOString() })
-          .eq("id", key).eq("telegram_user_id", id);
-        if (progErr) throw Error("INBOX_PROGRESS");
-      }
+    if (rpcStatus !== "done") {
+      await c.send(chat, "⚠️ این پیش‌نویس دیگه قابل ثبت نیست.");
+      return;
     }
-    const { error: doneErr } = await c.db.from("saeed_ai_inbox_pending")
-      .update({ items, status: "done", updated_at: new Date().toISOString() })
-      .eq("id", key).eq("telegram_user_id", id);
-    if (doneErr) throw Error("INBOX_DONE");
+    const skipped = Array.isArray(result.skipped) ? result.skipped.map((x) => String(x)) : [];
     await renderInboxDraft(c, id, chat, key, messageId);
     if (skipped.length) {
       await c.send(chat, `⚠️ ${faDigits(skipped.length)} مورد ثبت نشد:\n• ${skipped.join("\n• ")}`);
@@ -400,20 +373,23 @@ export async function inboxCallback(
       await renderInboxDraft(c, id, chat, key, messageId);
       return;
     }
-    const items = (Array.isArray(row.items) ? row.items : []) as InboxItem[];
-    // Undo only the exact rows this draft created; other user data is untouched.
-    for (const it of items) {
-      if (!it.saved?.id || !it.saved.table) continue;
-      const allowed = ["saeed_ai_notes", "saeed_ai_tasks", "saeed_ai_reminders", "saeed_ai_expenses"];
-      if (!allowed.includes(it.saved.table)) continue;
-      const { error } = await c.db.from(it.saved.table).delete()
-        .eq("id", it.saved.id).eq("telegram_user_id", id).select("id");
-      if (error) throw Error("INBOX_UNDO");
+    // One transaction deletes exactly the rows recorded in this draft and marks
+    // it undone. A repeated tap is a no-op; a failure deletes nothing.
+    try {
+      const { data, error } = await c.db.rpc("saeed_ai_inbox_undo", { p_id: key, p_user_id: id });
+      if (error) throw error;
+      const result = (Array.isArray(data) ? data[0] : data) as Record<string, unknown> | null;
+      if (!result || !result.status) throw Error("INBOX_UNDO_EMPTY");
+      if (result.status === "missing") {
+        if (messageId) await showView(c, { chat_id: chat, text: "این پیش‌نویس صندوق ورودی پیدا نشد یا متعلق به تو نیست.", reply_markup: { inline_keyboard: [] } }, messageId);
+        else await c.send(chat, "این پیش‌نویس صندوق ورودی پیدا نشد یا متعلق به تو نیست.");
+        return;
+      }
+    } catch (e) {
+      console.error("INBOX_UNDO", String(e).slice(0, 60));
+      await c.send(chat, "⚠️ واگرد کامل انجام نشد؛ هیچ موردی پاک نشد. دوباره دکمهٔ واگرد رو بزن.");
+      return;
     }
-    const { error } = await c.db.from("saeed_ai_inbox_pending")
-      .update({ status: "undone", updated_at: new Date().toISOString() })
-      .eq("id", key).eq("telegram_user_id", id).eq("status", "done").select("id");
-    if (error) throw Error("INBOX_UNDO_STATUS");
     await renderInboxDraft(c, id, chat, key, messageId);
   }
 }

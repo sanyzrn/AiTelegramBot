@@ -18,10 +18,17 @@ const faTime = (d: Date | number | string, tz = "Asia/Tehran"): string => {
 };
 
 /** One source block with separate check time and (when known) update time. */
+/** A link is shown only when it is a real https URL; never invent one. */
+export function validSourceUri(uri: unknown): string | null {
+  const value = String(uri ?? "").trim();
+  return /^https:\/\/[^\s<>"']+$/i.test(value) ? value : null;
+}
+
 export function formatLiveSource(source: LiveSource, checkedAt: Date | number = Date.now(), tz = "Asia/Tehran"): string {
+  const link = validSourceUri(source.uri);
   const lines = [
     (source.title || "منبع").trim(),
-    source.uri,
+    link || "🔗 منبع معتبر در دسترس نیست (لینکی ثبت نشده)",
     `⏱ زمان بررسی: ${faTime(checkedAt, tz)}`,
   ];
   const published = source.publishedAt ? new Date(source.publishedAt) : null;
@@ -38,7 +45,11 @@ export function formatLiveSources(
 ): string {
   const checkedAt = opts.checkedAt ?? Date.now();
   const tz = opts.tz || "Asia/Tehran";
-  return "\n\n📚 منابع:\n" + sources.map((s) => formatLiveSource(s, checkedAt, tz)).join("\n\n");
+  const valid = sources.filter((s) => s && typeof s === "object");
+  if (!valid.length) {
+    return "\n\n📚 منابع: منبع معتبری برای این پاسخ ثبت نشده.";
+  }
+  return "\n\n📚 منابع:\n" + valid.map((s) => formatLiveSource(s, checkedAt, tz)).join("\n\n");
 }
 
 /** True when `updatedAt` is unreasonably older than the check time. */

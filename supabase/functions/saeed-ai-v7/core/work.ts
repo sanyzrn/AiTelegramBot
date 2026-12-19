@@ -601,7 +601,7 @@ async function work(
     let result: Awaited<ReturnType<typeof groundedSearch>>;
     try {
       result = tool === "web"
-        ? await groundedSearch(input, system, s, aiKeys)
+        ? await groundedSearch(input, system, s, aiKeys, fetch, { timeZone })
         : await generateChat(
           s,
           aiKeys,
