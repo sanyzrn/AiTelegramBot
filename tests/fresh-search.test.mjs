@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { inferToolIntent } from '../supabase/functions/_shared/tool-intent.ts';
-import { selectToolIntent } from '../supabase/functions/_shared/intent-model.ts';
-import { isFreshInfoQuestion, isFollowUpQuestion, needsSearchFollowUp } from '../supabase/functions/_shared/fresh-search.ts';
-import { webQuery, planWebTurn, chatErrorMessage, SEARCH_CLARIFY } from '../supabase/functions/_shared/chat-engine.ts';
-import { groundedSearch, searchMessage, extractSources } from '../supabase/functions/_shared/web-search.ts';
+// Imported first: registers the module hooks before any bot module loads.
+import { runBotPath } from './helpers/bot-path-mock.mjs';
+const { inferToolIntent } = await import('../supabase/functions/_shared/tool-intent.ts');
+const { selectToolIntent } = await import('../supabase/functions/_shared/intent-model.ts');
+const { isFreshInfoQuestion, isFollowUpQuestion, needsSearchFollowUp, isVerifiedSearchAnswer } = await import('../supabase/functions/_shared/fresh-search.ts');
+const { webQuery, planWebTurn, chatErrorMessage, SEARCH_CLARIFY } = await import('../supabase/functions/_shared/chat-engine.ts');
+const { groundedSearch, searchMessage, extractSources } = await import('../supabase/functions/_shared/web-search.ts');
 
 const src = (p) => readFileSync(new URL('../supabase/functions/' + p, import.meta.url), 'utf8');
 const turn = (role, text) => ({ role, parts: [{ text }] });
@@ -176,21 +178,28 @@ test('an unclear follow-up reference asks the user instead of searching', () => 
   assert.equal(failed.clarify, SEARCH_CLARIFY);
 });
 
-test('follow-up uses only the previous user question as search context, never memories or full chat', () => {
+test('follow-up uses only the verified search topic and result, never older chat', () => {
   const history = [
     turn('user', 'سلام قدیمی درباره چیز خصوصی من'),
     turn('model', 'جواب قدیمی'),
     turn('user', 'مدل جدید گوگل چطوره؟'),
-    turn('model', 'جواب کامل قبلی با جزئیات زیاد'),
+    turn('model', SEARCH_ANSWER),
   ];
   const follow = 'مثلاً یکی رو بگو';
   assert.equal(isFollowUpQuestion(follow), true);
+  assert.equal(isVerifiedSearchAnswer(SEARCH_ANSWER), true);
   assert.equal(needsSearchFollowUp(history, follow), true);
   const query = webQuery(history, follow);
   assert.match(query, /Previous user question \(context only\):\nمدل جدید گوگل چطوره؟/);
+  assert.match(query, /Relevant previous result \(context only\):\nگوگل مدل Gemini 4 Helium را معرفی کرد\./);
   assert.match(query, /Current question:\nمثلاً یکی رو بگو/);
-  assert.doesNotMatch(query, /جواب کامل قبلی|سلام قدیمی|جواب قدیمی/, 'assistant text and older turns are not sent');
+  assert.doesNotMatch(query, /سلام قدیمی|جواب قدیمی/, 'older unrelated turns are not sent');
+  assert.doesNotMatch(query, /https:\/\/example\.com/, 'source block is not copied');
   assert.doesNotMatch(query, /حافظه|memory/i);
+
+  const unverified = [turn('user', 'مدل جدید گوگل چطوره؟'), turn('model', 'جواب کامل قبلی با جزئیات زیاد')];
+  assert.equal(needsSearchFollowUp(unverified, follow), false);
+  assert.doesNotMatch(webQuery(unverified, follow), /Previous user question|Relevant previous result/);
 
   const direct = webQuery(history, 'قیمت دلار امروز چنده؟');
   assert.equal(direct, 'Current question:\nقیمت دلار امروز چنده؟');
@@ -234,6 +243,127 @@ test('grounded answer keeps source link, publication time when present and check
     assert.match(r.text, /🕒 زمان انتشار\/به‌روزرسانی/);
   });
   assert.deepEqual(extractSources({ groundingChunks: [{ web: { uri: 'javascript:alert(1)' } }] }), []);
+});
+
+const VERIFIED = 'گوگل مدل Gemini 4 Helium را عرضه کرد.\n\n📚 منابع:\nمنبع\nhttps://example.com/helium\n⏱ زمان بررسی: ۱۴۰۵/۰۹/۲۸';
+const NOTE = 'یادداشت خصوصی درباره خواستگاری خواهرم';
+const ACK = 'باشه، این یادداشت خصوصی می‌مونه.';
+const FOLLOW_VERIFIED = 'مثلاً Gemini 4 Helium؛ مدل تازه گوگل.\n\n📚 منابع:\nhttps://example.com/helium2\n⏱ زمان بررسی: ۱۴۰۵/۰۹/۲۸';
+
+async function bothPaths(history, prompt, provider = 'gemini') {
+  const out = {};
+  for (const path of ['gateway', 'processor']) {
+    out[path] = await runBotPath(path, { history, prompt, provider });
+  }
+  return out;
+}
+
+test('both bot paths send only the current question for fresh-info input', async () => {
+  for (const q of ['مدل جدید گوگل چطوره؟', 'جمنای ۴ هلیوم اومده؟']) {
+    const history = [turn('user', NOTE), turn('model', ACK)];
+    for (const provider of ['gemini', 'openrouter']) {
+      const runs = await bothPaths(history, q, provider);
+      for (const [path, r] of Object.entries(runs)) {
+        assert.equal(r.searchCalls.length, 1, `${path}/${provider} reaches grounded search`);
+        assert.equal(r.generateCalls.length, 0, `${path}/${provider} does not call chat`);
+        const call = r.searchCalls[0];
+        assert.equal(call.sent, 'Current question:\n' + q, `${path}/${provider} sends the exact question`);
+        assert.doesNotMatch(call.sent + call.system + JSON.stringify(call.body), /خواستگاری|یادداشت خصوصی|باشه، این یادداشت/);
+      }
+    }
+  }
+});
+
+test('both bot paths keep an independent request after search in normal chat', async () => {
+  const history = [turn('user', NOTE), turn('model', ACK), turn('user', 'مدل جدید گوگل چطوره؟'), turn('model', VERIFIED)];
+  const q = 'مثلاً یه پیام تولد برای خواهرم بنویس';
+  for (const provider of ['gemini', 'openrouter']) {
+    const runs = await bothPaths(history, q, provider);
+    for (const [path, r] of Object.entries(runs)) {
+      assert.equal(r.searchCalls.length, 0, `${path}/${provider} does not search`);
+      assert.equal(r.generateCalls.length, 1, `${path}/${provider} calls normal chat`);
+      assert.match(r.generateCalls[0].contents.at(-1).parts.at(-1).text, /بنویس/);
+      assert.ok(r.delivered.length > 0, `${path}/${provider} delivers the chat answer`);
+    }
+  }
+});
+
+test('both bot paths keep the previous follow-up chain linked to the same verified search', async () => {
+  const history = [
+    turn('user', NOTE), turn('model', ACK),
+    turn('user', 'مدل جدید گوگل چطوره؟'), turn('model', VERIFIED),
+    turn('user', 'مثلاً یکی رو بگو'), turn('model', FOLLOW_VERIFIED),
+  ];
+  const link = 'لینکشو بده';
+  for (const provider of ['gemini', 'openrouter']) {
+    const runs = await bothPaths(history, link, provider);
+    for (const [path, r] of Object.entries(runs)) {
+      assert.equal(r.searchCalls.length, 1, `${path}/${provider} searches the link follow-up`);
+      assert.equal(r.generateCalls.length, 0);
+      const call = r.searchCalls[0];
+      assert.equal(call.sent,
+        'Previous user question (context only):\nمدل جدید گوگل چطوره؟\n\n' +
+        'Relevant previous result (context only):\nمثلاً Gemini 4 Helium؛ مدل تازه گوگل.\n\n' +
+        'Current question:\nلینکشو بده',
+        `${path}/${provider} sends topic, relevant result and current question only`);
+      assert.doesNotMatch(call.sent + call.system + JSON.stringify(call.body), /خواستگاری|یادداشت خصوصی|باشه، این یادداشت|https:\/\//);
+    }
+  }
+});
+
+test('after a private note, the search→link scenario links only to that verified search', async () => {
+  const history = [turn('user', NOTE), turn('model', ACK), turn('user', 'کدوم مدل جدید گوگل عرضه شده؟'), turn('model', VERIFIED)];
+  for (const provider of ['gemini', 'openrouter']) {
+    const runs = await bothPaths(history, 'لینکشو بده', provider);
+    for (const [path, r] of Object.entries(runs)) {
+      assert.equal(r.searchCalls.length, 1, `${path}/${provider} searches`);
+      const call = r.searchCalls[0];
+      assert.equal(call.sent,
+        'Previous user question (context only):\nکدوم مدل جدید گوگل عرضه شده؟\n\n' +
+        'Relevant previous result (context only):\nگوگل مدل Gemini 4 Helium را عرضه کرد.\n\n' +
+        'Current question:\nلینکشو بده',
+        `${path}/${provider} links only to the verified search`);
+      assert.doesNotMatch(call.sent + call.system + JSON.stringify(call.body), /خواستگاری|یادداشت خصوصی|باشه، این یادداشت/, 'the private note never reaches the web request');
+    }
+  }
+});
+
+test('a «📚 منابع» label without a real source link is not search evidence', async () => {
+  const fake = 'پاسخ عادی\n\n📚 منابع:\nمنبع معتبری برای این پاسخ ثبت نشده.';
+  assert.equal(isVerifiedSearchAnswer(fake), false);
+  const history = [turn('user', NOTE), turn('model', ACK), turn('user', 'مدل جدید گوگل چطوره؟'), turn('model', fake)];
+  const runs = await bothPaths(history, 'لینکشو بده');
+  for (const [path, r] of Object.entries(runs)) {
+    assert.equal(r.searchCalls.length, 0, `${path} does not search without verified context`);
+    assert.equal(r.generateCalls.length, 0, `${path} does not guess`);
+    assert.ok(r.delivered.includes(SEARCH_CLARIFY), `${path} asks the user`);
+    assert.doesNotMatch(r.delivered.join('\n'), /خواستگاری|یادداشت خصوصی/);
+  }
+});
+
+test('«بیشتر توضیح بده» after a normal answer and «کدوم رنگ به این طرح میاد؟» after search stay chat in both paths', async () => {
+  const cases = [
+    { history: [turn('user', NOTE), turn('model', ACK), turn('user', 'مدل جدید گوگل چطوره؟'), turn('model', 'پاسخ عادی بدون منبع')], prompt: 'بیشتر توضیح بده' },
+    { history: [turn('user', 'مدل جدید گوگل چطوره؟'), turn('model', VERIFIED)], prompt: 'کدوم رنگ به این طرح میاد؟' },
+  ];
+  for (const c of cases) {
+    const runs = await bothPaths(c.history, c.prompt);
+    for (const [path, r] of Object.entries(runs)) {
+      assert.equal(r.searchCalls.length, 0, `${path}: «${c.prompt}» must not search`);
+      assert.equal(r.generateCalls.length, 1, `${path}: «${c.prompt}» must use normal chat`);
+      assert.ok(!r.delivered.includes(SEARCH_CLARIFY), `${path}: «${c.prompt}» must not ask for a search reference`);
+    }
+  }
+});
+
+test('both paths do not walk back to an older search when the last answer is chat', async () => {
+  const history = [turn('user', 'مدل جدید گوگل چطوره؟'), turn('model', VERIFIED), turn('user', 'سلام'), turn('model', 'سلام! چطوری؟')];
+  const runs = await bothPaths(history, 'لینکشو بده');
+  for (const [path, r] of Object.entries(runs)) {
+    assert.equal(r.searchCalls.length, 0, `${path} does not reuse an older search`);
+    assert.equal(r.generateCalls.length, 0, `${path} does not guess`);
+    assert.ok(r.delivered.includes(SEARCH_CLARIFY), `${path} asks the user`);
+  }
 });
 
 test('normal chat stays on chat and does not auto-search', async () => {

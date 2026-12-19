@@ -31,7 +31,7 @@ export function isFreshInfoQuestion(text: string): boolean {
 }
 
 const FOLLOW_UP =
-  /(?:^|\s)(?:یکی(?:ش|شو|شون|شونو|رو|دیگه)?|یکیش(?:و|ون)?|کدوم(?:ش|شون|و)?|کدومه|بیشتر|ادامه|دیگه|بازم|چند\s*تا|چندتا|چی\s*دیگه|لینک(?:ش|شو|شون|شونو)?|منبع(?:ش|شو|شون|شونو)?|جزئیات|توضیح\s*بده|بیشتر\s*توضیح|یعنی\s*چی|مثال\s*(?:بزن|بگو)|one\s+more|for\s+example|more\s+details?|which\s+one)(?=$|[\s،,؟?!.])/iu;
+  /(?:^|\s)(?:یکی(?:ش|شو|شون|شونو|رو|دیگه)?|یکیش(?:و|ون)?|کدوم(?:ش|شون|شو|شونو|ه)|بیشتر|ادامه|دیگه|بازم|چند\s*تا|چندتا|چی\s*دیگه|لینک(?:ش|شو|شون|شونو)?|منبع(?:ش|شو|شون|شونو)?|جزئیات|توضیح\s*بده|بیشتر\s*توضیح|یعنی\s*چی|مثال\s*(?:بزن|بگو)|one\s+more|for\s+example|more\s+details?|which\s+one)(?=$|[\s،,؟?!.])/iu;
 
 /** Standalone request like «مثلاً یه پیام تولد برای خواهرم بنویس» must stay chat. */
 const INDEPENDENT_REQUEST =
@@ -53,11 +53,46 @@ export function isFollowUpQuestion(text: string): boolean {
 
 type HistoryTurn = { role: string; parts: Array<{ text?: string }> };
 
-/** True only when this follow-up continues a fresh-info/search turn. */
+const textOf = (t?: HistoryTurn) => (t?.parts?.[0]?.text || "").trim();
+const SOURCE_LINK = /📚 منابع:[\s\S]*?https:\/\/[^\s<>"']+/u;
+const CHECK_TIME = /⏱ زمان بررسی:/u;
+
+/** A verified search answer has a real source link and a check time.
+ *  The «📚 منابع» marker alone is not evidence (it can say no source exists). */
+export function isVerifiedSearchAnswer(text: string): boolean {
+  const t = String(text || "");
+  return SOURCE_LINK.test(t) && CHECK_TIME.test(t);
+}
+
+/** Topic and result of the verified search directly before this turn.
+ *  Only the same search chain (verified answer plus short follow-ups) is
+ *  followed; unrelated chat or private turns are never read. */
+export function searchContext(history: HistoryTurn[]): { topic: string; result: string } {
+  const empty = { topic: "", result: "" };
+  const i = history.length - 1;
+  if (i < 1) return empty;
+  const answer = history[i];
+  if (answer.role !== "model" || !isVerifiedSearchAnswer(textOf(answer))) return empty;
+  const main = textOf(answer).split(/📚 منابع:|⏱ زمان بررسی/)[0].trim();
+  if (!main) return empty;
+  let j = i - 1;
+  if (history[j].role !== "user" || !textOf(history[j])) return empty;
+  while (
+    isFollowUpQuestion(textOf(history[j])) &&
+    j >= 2 &&
+    history[j - 1].role === "model" &&
+    isVerifiedSearchAnswer(textOf(history[j - 1])) &&
+    history[j - 2].role === "user" &&
+    textOf(history[j - 2])
+  ) {
+    j -= 2;
+  }
+  return { topic: textOf(history[j]).slice(-300), result: main.slice(0, 700) };
+}
+
+/** True only when this follow-up continues the verified search right before it. */
 export function needsSearchFollowUp(history: HistoryTurn[], query: string): boolean {
   if (!isFollowUpQuestion(query)) return false;
-  const prevUser = [...history].reverse().find((t) => t.role === "user" && t.parts?.[0]?.text);
-  const lastModel = [...history].reverse().find((t) => t.role === "model" && t.parts?.[0]?.text);
-  if (prevUser && isFreshInfoQuestion(prevUser.parts[0].text || "")) return true;
-  return !!lastModel && /📚 منابع:|⏱ زمان بررسی/.test(lastModel.parts[0].text || "");
+  const ctx = searchContext(history);
+  return !!(ctx.topic && ctx.result);
 }

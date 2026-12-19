@@ -579,11 +579,14 @@ async function work(
     const query = chatCtx?.query || input;
     // Fresh info questions and their short follow-ups use the web tool
     // automatically through the shared planner; unclear references ask.
-    let clarify = "";
+    let clarify = "",
+      searchInput: string | null = null;
     if (plainTextChat && tool === "chat" && chatCtx) {
       const plan = planWebTurn(history, prompt, query);
-      if (plan.route === "web") tool = "web";
-      else if (plan.clarify) clarify = plan.clarify;
+      if (plan.route === "web") {
+        tool = "web";
+        searchInput = plan.input;
+      } else if (plan.clarify) clarify = plan.clarify;
     }
     // Everyday facts from plain chat (family names, interests) are saved in the
     // background and already feed the next reply through the system prompt.
@@ -591,7 +594,7 @@ async function work(
       ? rememberAutoFacts(db, id, prompt)
       : Promise.resolve([]);
     if (plainTextChat && tool === "web") {
-      input = webQuery(history, query, prompt);
+      input = searchInput ?? webQuery(history, query, prompt);
       // Search never receives private memories, only the minimal web context.
       system = systemPrompt(p, [], { now: new Date(), timeZone });
     }
