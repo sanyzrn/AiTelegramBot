@@ -83,8 +83,9 @@ async function generateWithSearch(
   model: string,
   key: string,
   bodyExtras: Record<string, unknown>,
+  fetcher: Fetcher = fetch,
 ): Promise<{ r: Response; j: GroundedResponse }> {
-  const r = await fetch(
+  const r = await fetcher(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     {
       method: "POST",
@@ -192,7 +193,7 @@ export async function groundedSearch(
     ];
     for (const extras of attempts) {
       try {
-        const { j } = await generateWithSearch(query, system, modelName, keys.gemini, extras);
+        const { j } = await generateWithSearch(query, system, modelName, keys.gemini, extras, fetcher);
         const c = j.candidates?.[0],
           g = c?.groundingMetadata || j.groundingMetadata || {},
           text = (c?.content?.parts || [])

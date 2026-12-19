@@ -6,7 +6,7 @@ import { durationLabel, type TimerRequest } from "../../_shared/timer.ts";
 import { parseJsonObject } from "../../_shared/ai.ts";
 import type { UserAiContext } from "../../_shared/user-ai.ts";
 import { failMessage } from "../../_shared/ai-errors.ts";
-import { formatLocal, localParts, offsetLabel, timeZoneLabel, userTimeZone } from "../../_shared/timezone.ts";
+import { formatLocal, localParts, offsetLabel, timeZoneLabel, userTimeZone, zonedToUtc } from "../../_shared/timezone.ts";
 import { loadMemories } from "../../_shared/life-memories.ts";
 import { faDigits } from "../../_shared/format.ts";
 import { admin, db } from "./state.ts";
@@ -76,7 +76,14 @@ export async function setReminder(id: number, chat: number, input: string, updat
     return;
   }
   const j = parseJsonObject<{ note?: string; remind_at?: string; repeat_rule?: string; repeat_every_hours?: number }>(r.text);
-  const when = j?.remind_at ? new Date(j.remind_at) : null;
+  // A time without an explicit offset is local time in the user's timezone,
+  // never the server's UTC clock.
+  const rawWhen = String(j?.remind_at || "").trim();
+  const localMatch = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(rawWhen);
+  const when = localMatch
+    ? zonedToUtc(Number(localMatch[1]), Number(localMatch[2]), Number(localMatch[3]),
+      Number(localMatch[4]), Number(localMatch[5]), Number(localMatch[6] || 0), tz)
+    : rawWhen ? new Date(rawWhen) : null;
   if (!j?.note || !when || isNaN(+when) || +when <= Date.now()) {
     await send(
       chat,

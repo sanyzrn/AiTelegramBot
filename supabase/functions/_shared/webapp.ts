@@ -261,7 +261,10 @@ export async function handleWebApp(
     const rows = [];
     for (const raw of list as Array<Record<string, unknown>>) {
       const description = text2(raw?.description);
-      const amount = Number(raw?.amount);
+      const rawAmount = raw?.amount;
+      const amount = typeof rawAmount === "number"
+        ? rawAmount
+        : typeof rawAmount === "string" && /^\d{1,12}$/.test(rawAmount.trim()) ? Number(rawAmount.trim()) : NaN;
       if (!description || !Number.isSafeInteger(amount) || amount <= 0 || amount >= 1000000000000) {
         return bad("every item needs a 2-200 char description and a whole toman amount");
       }

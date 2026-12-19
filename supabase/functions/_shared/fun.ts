@@ -66,15 +66,19 @@ function seedHash(seed: string): number {
 }
 
 /** Pick a deterministic-but-varied index while skipping recent/used items. */
-function pickIndex<T>(items: T[], keyOf: (x: T) => string, avoid: string[], seed: string): number {
+export function pickIndex<T>(items: T[], keyOf: (x: T) => string, avoid: string[], seed: string): number {
   if (!items.length) return -1;
-  const blocked = new Set(avoid.map(normalizeFunText));
+  const blocked = new Set(avoid.map(normalizeFunText).filter(Boolean));
   const clean = items.map((x) => normalizeFunText(keyOf(x)));
   const start = seedHash(seed) % items.length;
   for (let step = 0; step < items.length; step++) {
-    const i = (start + step * 7) % items.length;
+    const i = (start + step) % items.length;
     const c = clean[i];
-    if (!blocked.has(c) && !avoid.some((a) => normalizeFunText(a).includes(c) || c.includes(normalizeFunText(a)))) return i;
+    if (!c || blocked.has(c)) continue;
+    if (!avoid.some((a) => {
+      const n = normalizeFunText(a);
+      return n.length > 0 && (n.includes(c) || c.includes(n));
+    })) return i;
   }
   return start;
 }

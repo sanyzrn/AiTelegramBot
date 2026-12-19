@@ -420,11 +420,34 @@ function requestStream(
 
 /** Strict-JSON helper for small extraction prompts (reminders, tasks, receipts). */
 export function parseJsonObject<T = Record<string, unknown>>(text: string): T | null {
-  const m = /\{[\s\S]*\}/.exec(text || "");
-  if (!m) return null;
-  try {
-    return JSON.parse(m[0]) as T;
-  } catch {
-    return null;
+  const src = text || "";
+  const m = /\{[\s\S]*\}/.exec(src);
+  if (m) {
+    try {
+      return JSON.parse(m[0]) as T;
+    } catch { /* fall through to balanced extraction */ }
   }
+  // Fall back to the first complete balanced object (ignores braces in prose or strings).
+  for (let start = src.indexOf("{"); start >= 0; start = src.indexOf("{", start + 1)) {
+    let depth = 0, inStr = false, esc = false;
+    for (let i = start; i < src.length; i++) {
+      const ch = src[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === "\\") esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === "{") depth++;
+      else if (ch === "}" && --depth === 0) {
+        try {
+          return JSON.parse(src.slice(start, i + 1)) as T;
+        } catch {
+          break;
+        }
+      }
+    }
+  }
+  return null;
 }

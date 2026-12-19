@@ -36,13 +36,21 @@ export async function broadcastToUsers(
   deliver: (chatId: number) => Promise<void>,
 ): Promise<BroadcastResult> {
   let sent = 0, failed = 0;
-  for (const chatId of recipients) {
-    try {
-      await deliver(chatId);
-      sent++;
-    } catch (e) {
-      failed++;
-      console.error("BROADCAST_SEND", chatId, e instanceof Error ? e.message.slice(0, 60) : "UNKNOWN");
+  // Small batches keep a large broadcast inside the function timeout while
+  // Telegram rate limits stay respected.
+  for (let start = 0; start < recipients.length; start += 5) {
+    const batch = recipients.slice(start, start + 5);
+    const results = await Promise.allSettled(batch.map(async (chatId) => {
+      try {
+        await deliver(chatId);
+      } catch (e) {
+        console.error("BROADCAST_SEND", chatId, e instanceof Error ? e.message.slice(0, 60) : "UNKNOWN");
+        throw e;
+      }
+    }));
+    for (const r of results) {
+      if (r.status === "fulfilled") sent++;
+      else failed++;
     }
   }
   return { total: recipients.length, sent, failed };

@@ -243,24 +243,32 @@ async function askTwenty(deps: FunGamesDeps, state: TwentyState): Promise<void> 
     const historyText = state.history.length
       ? state.history.map((h, i) => `${i + 1}) ${h.q} → ${h.a}`).join("\n")
       : "هنوز جوابی نداده.";
+    const wrong = state.history
+      .map((h) => h.q)
+      .filter((q) => q.startsWith("(حدس من:"))
+      .map((q) => q.replace(/^\(حدس من:\s*/, "").replace(/\)\s*$/, "").trim())
+      .filter(Boolean);
     const mustGuess = state.round >= TWENTY_MAX_ROUNDS;
     const prompt =
       `You play 21 questions in Persian. The user thinks of an animal, food, or everyday object (never a person or celebrity). ` +
       `Questions and answers so far:\n${historyText}\n\n` +
       (mustGuess
-        ? "You MUST guess now. Return ONLY minified JSON: {\"question\":null,\"guess\":\"یک اسم فارسی کوتاه\"}."
+        ? "You MUST guess now. Return ONLY minified JSON: {\"question\":null,\"guess\":\"یک اسم فارسی کوتاه\"}. "
         : `After at least 3 answers, if you are reasonably confident (about 70%+) make your single best guess; otherwise ask ONE short new yes/no question. ` +
-          `Never repeat a question already asked: ${state.asked.join(" | ") || "none"}. ` +
-          `Return ONLY minified JSON: {"question": "سؤال بله/خیر" , "guess": null} OR {"question": null, "guess": "اسم کوتاه"}.`);
+          `Never repeat a question already asked: ${state.asked.join(" | ") || "none"}. `) +
+      (wrong.length ? `Never guess an item already marked wrong: ${wrong.join(" | ")}. ` : "") +
+      `Return ONLY minified JSON: {"question": "سؤال بله/خیر" , "guess": null} OR {"question": null, "guess": "اسم کوتاه"}.`;
     const raw = await deps.askAi(prompt, "Return only minified JSON. Persian, short.").catch(() => "");
     const j = parseJsonObject(raw) as { question?: unknown; guess?: unknown } | null;
     if (j) {
       const g = String(j.guess ?? "").trim();
       const q = String(j.question ?? "").trim();
-      if (g && g.length <= 40) guess = g;
+      if (g && g.length <= 40 && !wrong.some((w) => normalizeFunText(w) === normalizeFunText(g))) guess = g;
       else if (q && q.length <= 140 && !state.asked.some((x) => normalizeFunText(x) === normalizeFunText(q))) question = q;
     }
   }
+  // On the last round only a guess is allowed; never spill into another question.
+  if (state.round >= TWENTY_MAX_ROUNDS && !guess) question = null;
   if (!guess && !question) {
     const next = TWENTY_QUESTIONS.find((q) => !state.asked.includes(q.question));
     if (state.round >= TWENTY_MAX_ROUNDS || !next) {
@@ -392,7 +400,8 @@ export async function handleGameCallback(
     if (ans === 4) {
       state.history.push({ q: `(حدس من: ${state.guess || "؟"})`, a: "اشتباه بود" });
       state.guess = null;
-      if (state.round >= TWENTY_MAX_ROUNDS + 1) {
+      const wrongCount = state.history.filter((h) => h.q.startsWith("(حدس من:")).length;
+      if (state.round >= TWENTY_MAX_ROUNDS + 1 || wrongCount >= 2) {
         await clearState(deps);
         await editGame(deps, messageId, "🏳️ تسلیم شدم! چی بود؟ 😅", gameMenuKeyboard("", "twenty"));
         return true;

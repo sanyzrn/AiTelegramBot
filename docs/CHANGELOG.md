@@ -5,6 +5,19 @@
 
 # Nexa · Telegram bot
 
+## v10.15.1 reliability fixes and cleanup
+
+- **Admin approve button fixed.** The callback regex in `saeed-ai-ui/index.ts` matched `nexa:approve:<id>` again, so «✅ افزودن این کاربر» actually approves the pending user.
+- **Tilde code blocks stream correctly.** `canFinalizeSingle` in `_shared/stream-draft.ts` now treats `~~~` fences like ``` fences, so a streamed answer with a tilde code block is redelivered as formatted code instead of plain text.
+- **No duplicate weekly card after ack errors.** `dispatchWeekly` keeps `weekly_delivery_started_at` set when the send succeeded but acknowledging the row threw, so the card stays quarantined instead of being resent after backoff.
+- **Broadcast is batched.** `broadcastToUsers` sends in concurrent batches of five, keeping large broadcasts inside the function timeout while still counting every sent/failed recipient.
+- **Fun rotation and 21-questions fixes.** `pickIndex` rotates one step at a time (banks of length 7 no longer repeat the first item forever); the 21-questions AI is told which guesses were already wrong, repeats are ignored, the last round cannot spill into another question, and the game ends after two wrong guesses.
+- **Reminder timezone parsing.** A reminder time from the model without a UTC offset is now interpreted in the user's own timezone instead of the server's UTC clock.
+- **Sturdier AI JSON parsing.** `parseJsonObject` falls back to the first balanced JSON object, so stray braces in surrounding prose no longer discard a valid game/reminder payload.
+- **Web search fetcher wiring.** Gemini grounding now uses the injected fetcher like the OpenRouter path.
+- **Stricter quick-add amounts.** Web App `expenses_add` accepts only integer numbers or digit strings, not booleans or other coercible values.
+- No migration, no schema change, no new features; `SCHEMA_VERSION` stays `20261211150000`.
+
 ## v10.15.0 admin broadcast, short text games, fresh fun, four tones and answer format
 
 - **Admin broadcast (no schema change).** The admin sends one message to every enabled user (plus the admin) with `/broadcast متن پیام` or the «📢 پیام همگانی» button in the admin panel. `_shared/broadcast.ts` reads the existing `telegram_bot_user_access` table, deduplicates recipients, sends with the shared Telegram transport and reports sent/failed counts.

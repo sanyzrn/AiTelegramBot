@@ -405,7 +405,7 @@ Deno.serve(async (req) => {
     }
   }
 
-  if (c && admin(user.id) && /^nexa:approve:\\d+$/.test(c.data || "")) {
+  if (c && admin(user.id) && /^nexa:approve:\d+$/.test(c.data || "")) {
     const target = Number((c.data || "").split(":").at(-1));
     if (Number.isSafeInteger(target) && target > 0)
       EdgeRuntime.waitUntil(approveAccess(target, user.id));

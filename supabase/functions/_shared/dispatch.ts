@@ -435,6 +435,7 @@ export async function dispatchWeekly(deps: DispatchDeps, cache: Cache = tickCach
     if (p.weekly_delivery_started_at || (p.weekly_lease_until && Date.parse(p.weekly_lease_until) > now.getTime())) continue;
     if (!await cache.access(Number(p.telegram_user_id))) continue;
     let startedAt: string | null = null;
+    let delivered = false;
     try {
       // Build first: a source/read failure must not consume this week's card.
       const card = await buildWeekly({ db, tg: async () => undefined, send: async () => undefined }, Number(p.telegram_user_id), now);
@@ -448,6 +449,7 @@ export async function dispatchWeekly(deps: DispatchDeps, cache: Cache = tickCach
       const { data: claimed, error: claimError } = await claim.select("telegram_user_id");
       if (claimError || !claimed?.length) { startedAt = null; continue; }
       await deps.send(Number(p.telegram_chat_id), card + "\n\nخاموش‌کردن: «خلاصه هفته خاموش»");
+      delivered = true;
       let acked = false;
       for (let attempt = 0; attempt < 3 && !acked; attempt++) {
         const { data: updated, error: saveError } = await db.from("saeed_ai_briefing_preferences").update({
@@ -458,7 +460,9 @@ export async function dispatchWeekly(deps: DispatchDeps, cache: Cache = tickCach
       if (!acked) console.error("WEEKLY_ACK", p.telegram_user_id);
       sent++;
     } catch (e) {
-      if (startedAt) {
+      // Release the lease only when delivery did not happen; a failed ack after
+      // a successful send must stay quarantined instead of resending the card.
+      if (startedAt && !delivered) {
         await db.from("saeed_ai_briefing_preferences").update({
           weekly_lease_until: new Date(now.getTime() + DELIVERY_RETRY_BACKOFF_MS).toISOString(), weekly_delivery_started_at: null,
         }).eq("telegram_user_id", p.telegram_user_id).eq("weekly_delivery_started_at", startedAt);

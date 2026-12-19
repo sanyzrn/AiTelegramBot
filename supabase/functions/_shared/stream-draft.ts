@@ -10,7 +10,7 @@ const PREVIEW_CHARS = 3000;
 /** True when normal delivery would be a single formatted text message. */
 export function canFinalizeSingle(answer: string, tool: string, prompt: string): boolean {
   const text = String(answer || "");
-  if (!text.trim() || text.includes("```")) return false;
+  if (!text.trim() || text.includes("```") || text.includes("~~~")) return false;
   if (CODE_TOOLS.has(tool) || ASKS_SUMMARY.test(prompt)) return false;
   return splitText(text, 3000).length === 1;
 }
