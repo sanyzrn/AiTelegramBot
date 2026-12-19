@@ -87,19 +87,46 @@ export function formatSources(sources: Source[], opts: { checkedAt?: Date | numb
   return formatLiveSources(sources, opts);
 }
 
+type GeminiSearchTarget = { base: string; key: string; gateway: boolean };
+
+function geminiSearchTarget(googleKey: string): GeminiSearchTarget {
+  const base = globalThis.Deno?.env.get("GEMINI_SEARCH_BASE_URL")?.trim();
+  if (!base) {
+    if (!googleKey) throw Error("AI_KEY_GEMINI");
+    return { base: "https://generativelanguage.googleapis.com", key: googleKey, gateway: false };
+  }
+
+  // Deployment-only configuration. Never forward the normal Google key to a gateway.
+  const key = globalThis.Deno?.env.get("GEMINI_SEARCH_GATEWAY_KEY")?.trim();
+  if (!key) throw Error("SEARCH_GATEWAY_CONFIG");
+  let url: URL;
+  try {
+    url = new URL(base);
+  } catch {
+    throw Error("SEARCH_GATEWAY_CONFIG");
+  }
+  if (url.protocol !== "https:" || url.username || url.password || url.search ||
+      url.hash || url.port || !url.hostname.includes(".") ||
+      url.hostname.endsWith(".localhost") || /^\d+(?:\.\d+){3}$/.test(url.hostname)) {
+    throw Error("SEARCH_GATEWAY_CONFIG");
+  }
+  return { base: url.href.replace(/\/+$/, "").replace(/\/v1beta$/, ""), key, gateway: true };
+}
+
 async function generateWithSearch(
   query: string,
   system: string,
   model: string,
-  key: string,
+  target: GeminiSearchTarget,
   bodyExtras: Record<string, unknown>,
   fetcher: Fetcher = fetch,
 ): Promise<{ r: Response; j: GroundedResponse }> {
   const r = await fetcher(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    `${target.base}/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     {
       method: "POST",
-      headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
+      headers: { "x-goog-api-key": target.key, "Content-Type": "application/json" },
+      ...(target.gateway ? { redirect: "error" as const } : {}),
       body: JSON.stringify({
         systemInstruction: {
           parts: [
@@ -184,7 +211,7 @@ export async function groundedSearch(
     }
     return { text: text + formatSources(sources, { checkedAt: Date.now(), tz: opts.timeZone }), usage, model, provider: "openrouter" };
   }
-  if (!keys.gemini) throw Error("AI_KEY_GEMINI");
+  const target = geminiSearchTarget(keys.gemini);
   const primary = pickSearchModel(cfg.search);
   const candidates = primary === DEFAULT_SEARCH_MODEL
     ? [primary, "gemini-2.5-flash"]
@@ -204,7 +231,7 @@ export async function groundedSearch(
     ];
     for (const extras of attempts) {
       try {
-        const { j } = await generateWithSearch(query, system, modelName, keys.gemini, extras, fetcher);
+        const { j } = await generateWithSearch(query, system, modelName, target, extras, fetcher);
         const c = j.candidates?.[0],
           g = c?.groundingMetadata || j.groundingMetadata || {},
           text = (c?.content?.parts || [])
@@ -251,6 +278,8 @@ export async function groundedSearch(
 
 export function searchMessage(reason: string): string {
   const cannot = "❌ نتونستم تأیید کنم";
+  if (reason === "SEARCH_GATEWAY_CONFIG")
+    return `🌐 ${cannot}؛ آدرس یا کلید گیت‌وی جست‌وجو درست تنظیم نشده.`;
   if (/SEARCH_HTTP_429/.test(reason))
     return `⏳ ${cannot}؛ سهمیه جست‌وجوی موقتاً پر شده. کمی بعد دوباره امتحان کن. ❤️`;
   if (/SEARCH_HTTP_403/.test(reason))

@@ -129,3 +129,61 @@ test('annotation source extraction keeps only unique https links', () => {
   }), [{ title: 'A', uri: 'https://a.com/1' }, { title: undefined, uri: 'https://a.com/2' }]);
   assert.deepEqual(extractAnnotationSources({}), []);
 });
+
+async function withGeminiGateway(env, run) {
+  const original = globalThis.Deno;
+  globalThis.Deno = { env: { get: (name) => env[name] } };
+  try { return await run(); }
+  finally {
+    if (original === undefined) delete globalThis.Deno;
+    else globalThis.Deno = original;
+  }
+}
+
+test('optional Gemini gateway keeps grounding and uses a separate credential', async () => {
+  const calls = [];
+  await withGeminiGateway({
+    GEMINI_SEARCH_BASE_URL: 'https://proxy.example.net/google/v1beta/',
+    GEMINI_SEARCH_GATEWAY_KEY: 'proxy-test-key',
+  }, async () => {
+    const result = await groundedSearch('خبر امروز', 'answer', GEMINI_CFG, { gemini: 'never-forward' }, async (url, init) => {
+      calls.push({ url: String(url), ...init });
+      return new Response(JSON.stringify(groundedReply));
+    });
+    assert.match(result.text, /https:\/\/example\.com\/news/);
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://proxy.example.net/google/v1beta/models/gemini-3.5-flash:generateContent');
+  assert.equal(calls[0].headers['x-goog-api-key'], 'proxy-test-key');
+  assert.equal(calls[0].redirect, 'error');
+  assert.deepEqual(JSON.parse(calls[0].body).tools, [{ google_search: {} }]);
+});
+
+test('missing gateway key or invalid URL never sends the Google key', async () => {
+  for (const env of [
+    { GEMINI_SEARCH_BASE_URL: 'https://proxy.example.net' },
+    { GEMINI_SEARCH_BASE_URL: 'http://proxy.example.net', GEMINI_SEARCH_GATEWAY_KEY: 'p' },
+    { GEMINI_SEARCH_BASE_URL: 'https://user:pass@proxy.example.net', GEMINI_SEARCH_GATEWAY_KEY: 'p' },
+  ]) {
+    let calls = 0;
+    await withGeminiGateway(env, () => assert.rejects(groundedSearch('خبر امروز', 'answer',
+      GEMINI_CFG, { gemini: 'never-forward' }, async () => {
+        calls++;
+        return new Response(JSON.stringify(groundedReply));
+      }), /SEARCH_GATEWAY_CONFIG/));
+    assert.equal(calls, 0);
+  }
+});
+
+test('gateway 429 is returned without retrying through another endpoint', async () => {
+  const urls = [];
+  await withGeminiGateway({
+    GEMINI_SEARCH_BASE_URL: 'https://proxy.example.net',
+    GEMINI_SEARCH_GATEWAY_KEY: 'p',
+  }, () => assert.rejects(groundedSearch('خبر', 'answer', GEMINI_CFG, { gemini: 'g' }, async (url) => {
+    urls.push(String(url));
+    return new Response('{}', { status: 429 });
+  }), /SEARCH_HTTP_429/));
+  assert.equal(urls.length, 1);
+  assert.match(urls[0], /^https:\/\/proxy\.example\.net\//);
+});
