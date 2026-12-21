@@ -26,6 +26,7 @@ import { maybeAlertAdminFailure } from "../../_shared/error-monitor.ts";
 import { answerKeyboardMarkup } from "../../_shared/answer-actions.ts";
 import { maybeCelebrateStreak } from "../../_shared/streak.ts";
 import { rememberAutoFacts } from "../../_shared/auto-memory.ts";
+import { continueOrKeep } from "../../_shared/continuing.ts";
 import { loadMemoryRows } from "../../_shared/life-memories.ts";
 import { recordMemoryUse, usedMemories } from "../../_shared/memory-visible.ts";
 import {
@@ -48,9 +49,9 @@ export type ReplyPreload = {
 
 export async function reply(m: TgMessage, update: number, forcedTool: "web" | null = null, preload?: ReplyPreload) {
   const id = m.from.id,
-    chatId = m.chat.id,
-    prompt = (m.text || m.caption || "").trim(),
-    replied = (
+    chatId = m.chat.id;
+  let prompt = (m.text || m.caption || "").trim();
+  const replied = (
       m.reply_to_message?.text ||
       m.reply_to_message?.caption ||
       ""
@@ -60,6 +61,8 @@ export async function reply(m: TgMessage, update: number, forcedTool: "web" | nu
   const classifyMs = Math.max(0, preload?.timings?.classify ?? 0);
   const startedAt = preload?.timings?.started ?? Date.now() - classifyMs;
   if (!prompt && !replied) return forward({ update_id: update, message: m });
+  // «بعدی» / «ادامه بده» continues the previous answer instead of asking what to continue.
+  prompt = await continueOrKeep(db, id, prompt);
   const [prefRead, aiContext] = await Promise.all([
     preload?.pref
       ? Promise.resolve({ data: preload.pref, error: null })

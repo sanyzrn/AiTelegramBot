@@ -5,6 +5,15 @@
 
 # Nexa · Telegram bot
 
+## v10.17.0 financial assistant, smart reminders, voice flow and inline mode
+
+- **Smarter automatic memory.** `_shared/auto-memory.ts` now also learns origin, job, age and pet/car names («اهل تبریزم»، «من مهندسم»، «۳۰ سالمه»، «اسم گربه‌م پشمک») beside family names and interests. Saved facts still feed every reply prompt; the opt-in toggle and 30-fact cap are unchanged.
+- **Financial assistant.** A pasted or forwarded bank SMS (`_shared/finance-assistant.ts`) is parsed with no AI call: a debit becomes a confirmed expense draft via `proposeReceipt(..., "پیام بانکی")` (rial converts to toman exactly), and a deposit is reported as not-an-expense. `گزارش ماهانه` renders this month's total, a per-day chart, top categories with share, the same-period comparison with last month and the alert «این ماه بیشتر از ماه قبل خرج کردی». The gateway forwards bank texts to the processor; normal expense lines are unchanged.
+- **Smart reminders.** «هر پنجشنبه ساعت ۹ …» / «هر روز ۸ صبح …» / «هر شب ساعت ۱۱ …» are parsed deterministically in `_shared/natural-reminder.ts` (timezone-aware first occurrence, no model call). Watchers gain a temperature condition («اگه دما زیر ۱۰ درجه شد خبرم کن») checked at 07:00 with the verified Open-Meteo forecast.
+- **Smoother voice flow.** A voice message now also gets a spoken reply (Gemini TTS, best effort, text answer unchanged). «بعدی» / «ادامه بده» continues the previous answer through `_shared/continuing.ts` in both the gateway and the processor.
+- **Inline mode.** `_shared/inline-mode.ts` parses `@bot خلاصه <متن>` / `@bot ترجمه <متن>` / `@bot <سؤال>`. The gateway debounces per-keystroke inline queries, checks access and rate limit, answers in the inline dropdown with a plain-text result and registers `inline_query` in the webhook setup. Inline mode must also be enabled for the bot in BotFather (`/setinline`).
+- **Docs and flags:** guide page examples (`_shared/guide.ts`), `v10_17_finance`, `v10_17_smart_reminders`, `v10_17_voice_flow` and `inline_mode` health flags. No database migration; `SCHEMA_VERSION` stays `20261211160000`.
+
 ## v10.16.0 video-link downloads within Telegram's 50 MB limit
 
 - **Send a video link, get the video.** YouTube (watch, Shorts, youtu.be, Live, Music), TikTok (including vm./vt. short links) and Instagram Reels/Posts/TV links are detected by `_shared/video-link.ts` and handled by `saeed-ai-v7/core/video.ts`. A bare link works; «دانلود کن» / «بفرست» / «برام» and similar words are accepted next to the link. Add «فقط صدا» / «mp3» / «audio» to receive an audio file instead. Questions about a link («این ویدئو رو خلاصه کن …») stay normal chat.

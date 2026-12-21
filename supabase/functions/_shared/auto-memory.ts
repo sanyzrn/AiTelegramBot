@@ -110,6 +110,38 @@ function interestFacts(text: string): string[] {
   return out;
 }
 
+const PET_LABELS: Record<string, string> = {
+  "گربه": "گربه‌اش", "سگ": "سگش", "پرنده": "پرنده‌اش", "ماشین": "ماشینش", "خونه": "خانه‌اش", "خانه": "خانه‌اش",
+};
+
+/** «اسم گربه‌م پشمک» / «اسم ماشینم پژو» → pet or car name. */
+function petNameFacts(text: string): string[] {
+  const out: string[] = [];
+  const m = /(?:^|[،,.]\s*)(?:اسم\s+)?(گربه|سگ|پرنده|ماشین|خونه|خانه)‌?م\s+([آ-یءئA-Za-z][آ-یءئA-Za-z‌]{1,19})(?=$|[.!،,؛])/u.exec(text);
+  if (m) addName(out, PET_LABELS[m[1]], m[2]);
+  return out;
+}
+
+const JOBS = "مهندس|دکتر|پزشک|معلم|دبیر|استاد|پرستار|دانشجو|برنامه‌نویس|خلبان|وکیل|حسابدار|خبرنگار|آشپز|راننده|کارمند|مدیر|فروشنده|بازاری|مغازه‌دار|پژوهشگر|طراح|عکاس|نویسنده|مترجم";
+
+/** Origin, job and age statements («اهل تبریزم», «شغلم مهندسه», «۳۰ سالمه»). */
+function profileFacts(text: string): string[] {
+  const out: string[] = [];
+  const push = (fact: string) => { if (!out.includes(fact)) out.push(fact); };
+  const origin = /(?:^|[،,.]\s*)(?:من\s+)?اهل\s+([آ-یءئA-Za-z][آ-یءئA-Za-z‌]{1,19}?)(?:\s*(?:هستم|ام|‌ام)|م)(?=$|[.!،,؛\s])/u.exec(text);
+  if (origin) push(`اهل ${clean(origin[1])} است`);
+  const job1 = /(?:^|[،,.]\s*)(?:شغلم|کارم|شغل\s+من)\s+([آ-یءئA-Za-z][آ-یءئA-Za-z\s‌]{1,30}?)\s*(?:است|هست|ست)?(?=$|[.!،,؛])/u.exec(text);
+  if (job1) push(`شغلش ${clean(job1[1])} است`);
+  const job2 = new RegExp(`(?:^|[،,.]\\s*)من\\s+(${JOBS})\\s*(?:هستم|ام|‌ام|م)(?=$|[.!،,؛])`, "u").exec(text);
+  if (job2) push(`شغلش ${job2[1]} است`);
+  const age = /(?:^|[،,.]\s*)(?:من\s+)?([0-9۰-۹]{1,2})\s*سال(?:ه)?\s*(?:هستم|ام|‌ام|م)ه?(?=$|[.!،,؛])/u.exec(text);
+  if (age) {
+    const n = Number(age[1].replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d))));
+    if (n >= 5 && n <= 120) push(`سنش ${age[1]} سال است`);
+  }
+  return out;
+}
+
 /** Pure extractor: up to two canonical facts from one user message. */
 export function extractAutoFacts(text: string): string[] {
   const raw = String(text || "").trim();
@@ -121,7 +153,7 @@ export function extractAutoFacts(text: string): string[] {
   const facts: string[] = [];
   for (const segment of raw.split(/[\n.!؟?]+/u).map((s) => s.trim()).filter(Boolean)) {
     if (QUESTION.test(segment)) continue;
-    for (const candidate of [...familyNameFacts(segment), ...interestFacts(segment)]) {
+    for (const candidate of [...familyNameFacts(segment), ...petNameFacts(segment), ...profileFacts(segment), ...interestFacts(segment)]) {
       const fact = clean(candidate);
       if (fact.length < 3 || fact.length > 300 || looksTimed(fact)) continue;
       if (!facts.includes(fact)) facts.push(fact);

@@ -1,5 +1,6 @@
 /** Pure regexes for typed life commands; the gateway forwards anything matched here. */
 import { isExpenseCommand } from "./life-expenses.ts";
+import { isBankMessage } from "./finance-assistant.ts";
 
 export const RX = {
   briefingTest: /^(?:\/briefing_test|صبح[‌\s-]*نامه\s+(?:تست|الان))$/iu,
@@ -7,6 +8,7 @@ export const RX = {
   briefingHour: /^(?:\/briefing_hour\s+([0-9۰-۹]{1,2})|صبح[‌\s-]*نامه\s+(?:رو\s+)?(?:ساعت\s+)?([0-9۰-۹]{1,2})(?:\s*صبح)?(?:\s+(?:بفرست|بذار|تنظیم\s*کن))?)$/iu,
   briefingVoice: /^(?:\/briefing_voice\s+(on|off)|صبح[‌\s-]*نامه\s+صوتی\s+(روشن|خاموش|فعال|غیرفعال))$/iu,
   expensesReport: /^(?:\/expenses|خرج[‌\s-]*هام|گزارش\s*خرج(?:‌|\s)*ها)$/iu,
+  monthly: /^(?:\/monthly|گزارش\s+ماه(?:انه|ی)?|گزارش\s+این\s+ماه|خرج\s*(?:های|هام)?\s*این\s*ماه|خرجم\s+این\s*ماه)$/iu,
   expenseDeleteLast: /^(?:\/expense_undo|حذف\s+آخرین\s+(?:خرج|هزینه)|آخرین\s+(?:خرج|هزینه)\s*(?:رو|را)?\s*(?:پاک|حذف)\s*کن)$/iu,
   shoppingAdd: /^(?:\/shopping\s+add\s+|به\s+لیست\s+خرید\s+اضافه\s+کن\s+|لیست\s+خرید\s*[:：]\s*)(.+)$/iu,
   shoppingList: /^(?:\/shopping|لیست\s+خرید|خرید[‌\s-]*هام)$/iu,
@@ -49,6 +51,8 @@ export function isLifeCommand(text: string): boolean {
   // Smart expense lines and batch headers («چند تا هزینه ثبت کن حاجی» + list)
   // are handled deterministically — no classifier call, no silent chat downgrade.
   if (isExpenseCommand(t)) return true;
+  // Pasted/forwarded bank SMS texts are handled as confirmed expense drafts.
+  if (isBankMessage(t)) return true;
   return Object.values(RX).some((rx) => rx.test(t)) || SPEAK.test(t) || EXPORT_ALL.test(t);
 }
 

@@ -2,7 +2,7 @@
 import { type LifeContext } from "./life-context.ts";
 import { localDay, userTimeZone } from "./timezone.ts";
 
-export type WatcherKind = "usd_above" | "usd_below" | "gold_above" | "gold_below" | "rain";
+export type WatcherKind = "usd_above" | "usd_below" | "gold_above" | "gold_below" | "rain" | "temp_above" | "temp_below";
 export type WatcherSpec = { kind: WatcherKind; threshold: number | null; note: string; recurring: boolean; tomorrow: boolean };
 
 const digits = (s: string) => s.replace(/[۰-۹٠-٩]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".includes(d) ? "۰۱۲۳۴۵۶۷۸۹".indexOf(d) : "٠١٢٣٤٥٦٧٨٩".indexOf(d)));
@@ -16,6 +16,21 @@ export function parseWatcher(input: string): WatcherSpec | null {
     const note = /(?:یادم\s+بنداز|خبرم\s+کن|بهم\s+بگو)\s*(?:که\s+)?(.{2,120})?$/u.exec(t)?.[1]?.trim();
     const tomorrow = /فردا/u.test(t);
     return { kind: "rain", threshold: null, note: note || "هوا بارونیه؛ چتر یادت نره ☔", recurring: recurring || !tomorrow, tomorrow };
+  }
+  // Temperature condition: «اگه دما زیر ۱۰ درجه شد خبرم کن» (checked at 07:00 daily).
+  const tempM = /(?:دما|هوا)[^0-9]{0,25}(زیر|کمتر|پایین|بالای|بیشتر|بالاتر)[^0-9]{0,12}([0-9]{1,2})\s*(?:درجه|°|سلسیوس)?/u.exec(t);
+  if (tempM) {
+    const value = Number(tempM[2]);
+    if (Number.isFinite(value) && value >= -20 && value <= 55) {
+      const above = /بالای|بیشتر|بالاتر/.test(tempM[1]);
+      return {
+        kind: `${above ? "temp_above" : "temp_below"}` as WatcherKind,
+        threshold: value,
+        note: `دمای هوای شهرت ${above ? "به" : "به زیر"} ${value.toLocaleString("fa-IR")} درجه رسید`,
+        recurring: false,
+        tomorrow: false,
+      };
+    }
   }
   const asset = /دلار/u.test(t) ? "usd" : /طلا/u.test(t) ? "gold" : null;
   if (!asset) return null;
@@ -62,6 +77,8 @@ export async function addWatcher(c: LifeContext, id: number, chat: number, text:
   if (error) throw Error("WATCH_SAVE");
   await c.send(chat, spec.kind === "rain"
     ? `🔔 ثبت شد! ${spec.tomorrow ? "فردا" : "هر روز"} ساعت ۷ صبح پیش‌بینی هوای شهرت رو از Open-Meteo چک می‌کنم و اگه احتمال بارش بالا بود بهت می‌گم: «${spec.note}».`
+    : spec.kind.startsWith("temp_")
+    ? `🔔 ثبت شد! هر روز ساعت ۷ صبح دمای هوای شهرت رو از Open-Meteo چک می‌کنم و وقتی ${spec.note}، خبرت می‌کنم.`
     : `🔔 ثبت شد! هر چند دقیقه نرخ رو از Navasan چک می‌کنم و وقتی ${spec.note}، خبرت می‌کنم. (فقط با نرخ تازه و منبع‌دار)`);
   return true;
 }
@@ -76,7 +93,7 @@ export async function listWatchers(c: LifeContext, id: number, chat: number) {
   await c.tg("sendMessage", {
     chat_id: chat,
     text: "🔔 هشدارهای فعالت:\n" + items.map((x: { kind: string; note: string; recurring: boolean; target_day: string | null }) =>
-      `▫️ ${x.kind === "rain" ? "☔ " : "💵 "}${x.note}${x.kind === "rain" ? (x.target_day ? " (فقط فردا)" : " (هر روز)") : ""}`).join("\n"),
+      `▫️ ${x.kind === "rain" ? "☔ " : x.kind.startsWith("temp_") ? "🌡 " : "💵 "}${x.note}${x.kind === "rain" ? (x.target_day ? " (فقط فردا)" : " (هر روز)") : x.kind.startsWith("temp_") ? " (هر روز)" : ""}`).join("\n"),
     reply_markup: { inline_keyboard: items.map((x: { id: number; note: string }) => [{ text: `🗑 ${x.note}`.slice(0, 40), callback_data: `watch:cancel:${x.id}` }]) },
   });
 }
@@ -92,6 +109,12 @@ export function marketTriggered(kind: string, threshold: number, quote: { usd?: 
   const value = kind.startsWith("usd") ? quote.usd : quote.gold;
   if (!Number.isFinite(value as number)) return false;
   return kind.endsWith("above") ? (value as number) >= threshold : (value as number) <= threshold;
+}
+
+/** Temperature condition check against the verified forecast value. */
+export function tempTriggered(kind: string, threshold: number, temp: number | null | undefined): boolean {
+  if (!Number.isFinite(temp as number) || !Number.isFinite(threshold)) return false;
+  return kind === "temp_above" ? (temp as number) >= threshold : (temp as number) <= threshold;
 }
 
 export const rainLikely = (probability: number) => Number.isFinite(probability) && probability >= 50;

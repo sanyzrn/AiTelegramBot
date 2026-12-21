@@ -714,6 +714,16 @@ async function work(
       }
       // No redundant "done" message or menu after an actionable voice response.
     }
+    // Voice in → voice out: a spoken message also gets a spoken reply (Gemini TTS
+    // only; best effort so a TTS failure never hides the text answer).
+    if ((m.voice || m.audio) && tool !== "transcribe" && s.provider === "gemini" && aiKeys.gemini) {
+      try {
+        const spoken = await synthesize(result.text, aiKeys.gemini, { model: TTS_MODEL || undefined });
+        await sendVoice(TOKEN, chat, spoken.mp3, spoken.seconds);
+      } catch (voiceError) {
+        console.error("VOICE_REPLY", voiceError instanceof Error ? voiceError.message.slice(0, 40) : "ERR");
+      }
+    }
     // Bookkeeping runs after delivery so metrics include the full reply time
     // and never delay the visible answer.
     bookkeeping = Promise.all([

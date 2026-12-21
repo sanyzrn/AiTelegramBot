@@ -15,6 +15,16 @@ import { isProvider } from "../_shared/bot-config.ts";
 import { isValidCustomModel, normalizeBaseUrl } from "../_shared/openai-compat.ts";
 import { react, REACTION_THINKING } from "../_shared/reactions.ts";
 import { detectPersonaCommand, personaAppliedMessage } from "../_shared/persona.ts";
+import { generateChat, cleanAnswer } from "../_shared/chat-engine.ts";
+import { stripMarkdown } from "../_shared/format.ts";
+import {
+  INLINE_SYSTEM,
+  inlineErrorResult,
+  inlineGuideResult,
+  inlinePrompt,
+  inlineResult,
+  parseInlineQuery,
+} from "../_shared/inline-mode.ts";
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void };
 
 /**
@@ -47,6 +57,49 @@ async function syncBotName() {
   } catch (e) {
     nameSynced = false;
     console.error("BOT_NAME", String(e).slice(0, 80));
+  }
+}
+
+/** Latest inline query per user, so per-keystroke queries only answer the newest one. */
+const inlineLatest = new Map<number, string>();
+const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function answerInline(iq: NonNullable<TgUpdate["inline_query"]>) {
+  const uid = iq.from?.id;
+  if (!uid) return;
+  inlineLatest.set(uid, iq.id);
+  // Telegram sends an inline query on every keystroke; debounce before any model call.
+  await waitMs(500);
+  if (inlineLatest.get(uid) !== iq.id) return;
+  const parsed = parseInlineQuery(iq.query || "");
+  const replyWith = (results: unknown[], cacheTime = 0) =>
+    tg("answerInlineQuery", { inline_query_id: iq.id, results, cache_time: cacheTime, is_personal: true });
+  if (!parsed) {
+    await replyWith([inlineGuideResult()]);
+    return;
+  }
+  if (!(await withinRate(uid, RATE_LIMIT))) {
+    await replyWith([inlineErrorResult("🐢 یکم آروم‌تر! چند ثانیه صبر کن و دوباره امتحان کن.")]);
+    return;
+  }
+  try {
+    const ai = await userConfig(uid);
+    const result = await Promise.race([
+      generateChat(
+        ai.config,
+        ai.keys,
+        [{ role: "user", parts: [{ text: inlinePrompt(parsed.mode, parsed.text) }] }],
+        INLINE_SYSTEM,
+        { search: false },
+      ),
+      new Promise<never>((_, reject) => setTimeout(() => reject(Error("INLINE_TIMEOUT")), 8500)),
+    ]);
+    const answer = stripMarkdown(cleanAnswer(result.text || "", parsed.text)).trim();
+    if (!answer) throw Error("EMPTY");
+    await replyWith([inlineResult(parsed.mode, answer, iq.id)], 300);
+  } catch (e) {
+    console.error("INLINE", e instanceof Error ? e.message.slice(0, 60) : "ERR");
+    await replyWith([inlineErrorResult("❌ الان نتونستم جواب بدم؛ چند لحظه بعد دوباره امتحان کن.")]).catch(() => {});
   }
 }
 
@@ -303,6 +356,10 @@ Deno.serve(async (req) => {
       v10_15_fun_fresh: true,
       v10_15_answer_format: true,
       v10_15_four_tones: true,
+      v10_17_finance: true,
+      v10_17_smart_reminders: true,
+      v10_17_voice_flow: true,
+      inline_mode: true,
     });
   const secretOk = async () => ready() && equal(req.headers.get("X-Telegram-Bot-Api-Secret-Token") || "", await hook());
   // Diagnostics and webhook setup are privileged: only a caller that already
@@ -350,7 +407,7 @@ Deno.serve(async (req) => {
       await tg("setWebhook", {
         url: BASE + "/functions/v1/saeed-ai-ui",
         secret_token: await hook(),
-        allowed_updates: ["message", "callback_query"],
+        allowed_updates: ["message", "callback_query", "inline_query"],
         max_connections: 40,
         drop_pending_updates: false,
       });
@@ -377,6 +434,21 @@ Deno.serve(async (req) => {
     return out({ error: "Bad update" }, 400);
   }
   const startedAt = Date.now();
+  // Inline mode has no chat: access and AI run in the background, then answerInlineQuery.
+  if (update.inline_query) {
+    const iq = update.inline_query,
+      uid = iq?.from?.id;
+    if (!uid) return out({ ok: true, ignored: true });
+    const verdict = await access(uid, { id: uid, type: "private" });
+    if (verdict !== "allowed") {
+      EdgeRuntime.waitUntil(
+        tg("answerInlineQuery", { inline_query_id: iq.id, results: [], cache_time: 0, is_personal: true }).catch(() => {}),
+      );
+      return out({ ok: true, ignored: true });
+    }
+    EdgeRuntime.waitUntil(answerInline(iq).catch((e) => console.error("INLINE", String(e).slice(0, 60))));
+    return out({ ok: true });
+  }
   const c = update.callback_query,
     m = update.message,
     user = c?.from || m?.from,

@@ -3,6 +3,7 @@ import { TOOLS, allButtons } from "./menu.ts";
 import { isLifeCommand, REMEMBER_THIS, REPLY_TRANSLATE } from "./life-commands.ts";
 import { detectFunGame } from "./fun.ts";
 import { isVideoDownloadRequest } from "./video-link.ts";
+import { parseNaturalReminder } from "./natural-reminder.ts";
 
 /** Every reply-keyboard button is processor-owned. */
 export const MENUS = new Set(allButtons());
@@ -37,6 +38,8 @@ export function mustForward(m: Msg): boolean {
   if (MENUS.has(text) || text.startsWith("/")) return true;
   if (m.document || m.photo || m.voice || m.audio) return true;
   if (isLifeCommand(text)) return true;
+  // «هر پنجشنبه ساعت ۹ …» / «هر روز ۸ صبح …» are parsed without an AI call.
+  if (parseNaturalReminder(text)) return true;
   if (detectFunGame(text)) return true;
   // Supported YouTube / TikTok / Instagram links are downloaded by the processor.
   if (isVideoDownloadRequest(text)) return true;

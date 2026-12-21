@@ -3,6 +3,7 @@
  *  the user-facing confirmation only happen after the actual DB write. */
 import { handleLifeMessage, renderTasks } from "../../_shared/life.ts";
 import { durationLabel, type TimerRequest } from "../../_shared/timer.ts";
+import { parseNaturalReminder } from "../../_shared/natural-reminder.ts";
 import { parseJsonObject } from "../../_shared/ai.ts";
 import type { UserAiContext } from "../../_shared/user-ai.ts";
 import { failMessage } from "../../_shared/ai-errors.ts";
@@ -50,32 +51,39 @@ export async function setReminder(id: number, chat: number, input: string, updat
     timeZone: tz, weekday: "long", year: "numeric", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   });
   const offset = offsetLabel(tz, now);
-  let r;
-  try {
-    r = await ai(
-      s,
-      aiKeys,
-      [
-        {
-          role: "user",
-          parts: [
-            {
-              text:
-                `Current local time (${tz}, UTC${offset}): ${local}. ` +
-                'Parse this Persian reminder request into minified JSON {"note":string,"remind_at":string|null,"repeat_rule":"none|daily|weekly|monthly|hours","repeat_every_hours":number|null}. Return repeat_rule none unless the user explicitly asks to repeat. If repeating every N hours use rule hours and N=1..168; for every day, week or month use daily, weekly or monthly. ' +
-                `Convert relative times to ISO8601 with the ${offset} offset. A recurring reminder still needs an unambiguous FIRST occurrence; if unknown use null. Request: ` +
-                input,
-            },
-          ],
-        },
-      ],
-      "Output only minified JSON, no prose, no markdown.",
-    );
-  } catch (e) {
-    await send(chat, failMessage(e, { provider: s.provider, model: s[s.provider] }));
-    return;
+  // Deterministic fast path: «هر پنجشنبه ساعت ۹ …» needs no model call.
+  const natural = parseNaturalReminder(input, now, tz);
+  let j: { note?: string; remind_at?: string; repeat_rule?: string; repeat_every_hours?: number | null } | null = natural
+    ? { note: natural.note, remind_at: natural.when.toISOString(), repeat_rule: natural.rule, repeat_every_hours: null }
+    : null;
+  if (!natural) {
+    let r;
+    try {
+      r = await ai(
+        s,
+        aiKeys,
+        [
+          {
+            role: "user",
+            parts: [
+              {
+                text:
+                  `Current local time (${tz}, UTC${offset}): ${local}. ` +
+                  'Parse this Persian reminder request into minified JSON {"note":string,"remind_at":string|null,"repeat_rule":"none|daily|weekly|monthly|hours","repeat_every_hours":number|null}. Return repeat_rule none unless the user explicitly asks to repeat. If repeating every N hours use rule hours and N=1..168; for every day, week or month use daily, weekly or monthly. ' +
+                  `Convert relative times to ISO8601 with the ${offset} offset. A recurring reminder still needs an unambiguous FIRST occurrence; if unknown use null. Request: ` +
+                  input,
+              },
+            ],
+          },
+        ],
+        "Output only minified JSON, no prose, no markdown.",
+      );
+    } catch (e) {
+      await send(chat, failMessage(e, { provider: s.provider, model: s[s.provider] }));
+      return;
+    }
+    j = parseJsonObject<{ note?: string; remind_at?: string; repeat_rule?: string; repeat_every_hours?: number }>(r.text);
   }
-  const j = parseJsonObject<{ note?: string; remind_at?: string; repeat_rule?: string; repeat_every_hours?: number }>(r.text);
   // A time without an explicit offset is local time in the user's timezone,
   // never the server's UTC clock.
   const rawWhen = String(j?.remind_at || "").trim();

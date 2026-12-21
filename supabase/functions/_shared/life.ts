@@ -10,6 +10,7 @@ import { addMemory, clearMemories, memoryCallback, renderMemories } from "./life
 import { renderCalendar } from "./life-calendar.ts";
 import { addWatcher, listWatchers, watcherCallback } from "./life-watchers.ts";
 import { weeklyCommand } from "./life-weekly.ts";
+import { monthlyCommand } from "./finance-assistant.ts";
 import { receiptCallback } from "./receipt.ts";
 import { dayCardCallback, renderDayCard } from "./day-card.ts";
 import { autoMemoryCommand, handleMemoryEditInput, startMemoryEdit, whyMemory } from "./memory-visible.ts";
@@ -201,6 +202,10 @@ export async function handleLifeMessage(c: LifeContext, id: number, chat: number
   if (await timezoneMessage(c, id, chat, msg)) return true;
   if (RX.expensesReport.test(msg)) {
     await renderExpenses(c, id, chat);
+    return true;
+  }
+  if (RX.monthly.test(msg)) {
+    await monthlyCommand(c, id, chat);
     return true;
   }
   if (RX.expenseDeleteLast.test(msg)) {

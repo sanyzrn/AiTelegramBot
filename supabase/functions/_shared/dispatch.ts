@@ -10,7 +10,7 @@ import { briefingIntro } from "./briefing-intro.ts";
 import { dayRiddle } from "./riddles.ts";
 import { escapeHtml } from "./format.ts";
 import { formatLocalTime, localDay, localParts, safeTimeZone, startOfLocalDay } from "./timezone.ts";
-import { marketTriggered, rainLikely } from "./life-watchers.ts";
+import { marketTriggered, rainLikely, tempTriggered } from "./life-watchers.ts";
 import { buildWeekly } from "./life-weekly.ts";
 import { runSweep, shouldSweep } from "./sweep.ts";
 import { formatReminder } from "./reminder-tone.ts";
@@ -390,8 +390,8 @@ export async function dispatchWatchers(deps: DispatchDeps, cache: Cache = tickCa
     }
   }
   const { data: rain, error: rainError } = await db.from("saeed_ai_watchers")
-    .select("id,telegram_user_id,telegram_chat_id,note,recurring,target_day,last_fired_day,lease_until,delivery_started_at")
-    .eq("active", true).eq("kind", "rain").limit(200);
+    .select("id,telegram_user_id,telegram_chat_id,kind,threshold,note,recurring,target_day,last_fired_day,lease_until,delivery_started_at")
+    .eq("active", true).in("kind", ["rain", "temp_below", "temp_above"]).limit(200);
   if (rainError) throw Error("WATCH_READ");
   for (const w of rain || []) {
     const uid = Number(w.telegram_user_id);
@@ -408,13 +408,17 @@ export async function dispatchWatchers(deps: DispatchDeps, cache: Cache = tickCa
     const city: CityRef = p?.city_lat != null && p?.city_lon != null ? { lat: Number(p.city_lat), lon: Number(p.city_lon), label: String(p.city_label || "شهر تو") } : TEHRAN;
     // Generate and validate the forecast before leasing or consuming any state.
     const weather = await cache.weather(city);
-    if (!weather?.values || !rainLikely(weather.values.rain)) continue;
+    if (!weather?.values) continue;
+    const isTemp = w.kind === "temp_above" || w.kind === "temp_below";
+    if (isTemp ? !tempTriggered(w.kind, Number(w.threshold), weather.values.temp) : !rainLikely(weather.values.rain)) continue;
     const startedAt = await claimWatcher(db, w, now);
     if (!startedAt) continue;
     try {
       await deps.send(
         Number(w.telegram_chat_id),
-        `☔ ${w.note}\nاحتمال بارش امروز در ${city.label}: ${Math.round(weather.values.rain).toLocaleString("fa-IR")}٪ (منبع: Open-Meteo)\n` +
+        (isTemp
+          ? `🌡 ${w.note}\nدمای فعلی ${city.label}: ${Math.round(weather.values.temp).toLocaleString("fa-IR")}° (منبع: Open-Meteo)\n`
+          : `☔ ${w.note}\nاحتمال بارش امروز در ${city.label}: ${Math.round(weather.values.rain).toLocaleString("fa-IR")}٪ (منبع: Open-Meteo)\n`) +
           formatLiveSource({
             title: "منبع: Open-Meteo", uri: weather.source, publishedAt: weather.updatedAt,
             stale: isStale(weather.updatedAt, now, 6 * 3600000),
@@ -426,7 +430,7 @@ export async function dispatchWatchers(deps: DispatchDeps, cache: Cache = tickCa
       continue;
     }
     const acked = await finishWatcher(db, w.id, startedAt, {
-      last_fired_day: today, ...(w.target_day ? { active: false } : {}),
+      last_fired_day: today, ...(!isTemp && w.target_day ? { active: false } : {}),
     });
     if (!acked) console.error("WATCH_ACK", w.id);
     fired++;

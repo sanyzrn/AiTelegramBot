@@ -153,4 +153,6 @@ export type TgUpdate = {
   update_id: number;
   message?: TgMessage;
   callback_query?: { id: string; data?: string; from: TgMessage["from"]; message?: { message_id: number; chat: { id: number; type?: string } } };
+  /** Inline mode: «@bot خلاصه …» typed in any chat. */
+  inline_query?: { id: string; from?: TgMessage["from"]; query?: string };
 };
