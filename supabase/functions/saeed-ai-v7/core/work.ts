@@ -40,6 +40,7 @@ import { failMessage as aiFailMessage, type AiErrorContext } from "../../_shared
 import { resolveCapabilities, modalityErrorCode, type Modality } from "../../_shared/capabilities.ts";
 import { parseReceiptJson, proposeReceipt, RECEIPT_PROMPT } from "../../_shared/receipt.ts";
 import { sendVoice, synthesize } from "../../_shared/tts.ts";
+import { CONTINUE_PROMPT } from "../../_shared/continuing.ts";
 import { ADMIN, TOKEN, TTS_MODEL, admin, db } from "./state.ts";
 import { documentSend, pref, save, userCfg, type Pref } from "./admin.ts";
 import type { BotConfig } from "../../_shared/bot-config.ts";
@@ -581,7 +582,7 @@ async function work(
     // automatically through the shared planner; unclear references ask.
     let clarify = "",
       searchInput: string | null = null;
-    if (plainTextChat && tool === "chat" && chatCtx) {
+    if (plainTextChat && tool === "chat" && chatCtx && prompt !== CONTINUE_PROMPT) {
       const plan = planWebTurn(history, prompt, query);
       if (plan.route === "web") {
         tool = "web";
@@ -713,6 +714,16 @@ async function work(
         }
       }
       // No redundant "done" message or menu after an actionable voice response.
+    }
+    // Voice in → voice out: a spoken message also gets a spoken reply (Gemini TTS
+    // only; best effort so a TTS failure never hides the text answer).
+    if ((m.voice || m.audio) && tool !== "transcribe" && s.provider === "gemini" && aiKeys.gemini) {
+      try {
+        const spoken = await synthesize(result.text, aiKeys.gemini, { model: TTS_MODEL || undefined });
+        await sendVoice(TOKEN, chat, spoken.mp3, spoken.seconds);
+      } catch (voiceError) {
+        console.error("VOICE_REPLY", voiceError instanceof Error ? voiceError.message.slice(0, 40) : "ERR");
+      }
     }
     // Bookkeeping runs after delivery so metrics include the full reply time
     // and never delay the visible answer.

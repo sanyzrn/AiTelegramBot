@@ -24,6 +24,7 @@ const REAL = [
   '/_shared/life-context.ts',
   '/_shared/openai-compat.ts',
   '/_shared/format.ts',
+  '/_shared/continuing.ts',
 ];
 
 registerHooks({
@@ -48,6 +49,9 @@ export const state = {
   delivered: [],
   pending: [],
   dbOps: [],
+  hasModelAnswer: false,
+  speakError: false,
+  voiceSent: 0,
 };
 
 export function resetState(opts = {}) {
@@ -60,21 +64,28 @@ export function resetState(opts = {}) {
   state.delivered = [];
   state.pending = [];
   state.dbOps = [];
+  state.hasModelAnswer = !!opts.hasModelAnswer;
+  state.speakError = !!opts.speakError;
+  state.voiceSent = 0;
 }
 
 // --- database stub ---
-const chain = () => {
+const chain = (table) => {
   const b = {
     select: () => b, insert: () => b, update: () => b, upsert: () => b, delete: () => b,
     eq: () => b, lt: () => b, gt: () => b, gte: () => b, order: () => b, limit: () => b,
     single: async () => ({ data: { id: 1 }, error: null }),
     maybeSingle: async () => ({ data: null, error: null }),
-    then: (res, rej) => Promise.resolve({ data: null, error: null }).then(res, rej),
+    then: (res, rej) => Promise.resolve(
+      state.hasModelAnswer && table === 'telegram_chat_messages'
+        ? { data: [{ id: 1 }], error: null }
+        : { data: null, error: null },
+    ).then(res, rej),
   };
   return b;
 };
 export const db = {
-  from: (table) => { state.dbOps.push(table); return chain(); },
+  from: (table) => { state.dbOps.push(table); return chain(table); },
   rpc: async (name) => name === 'saeed_ai_reserve_daily'
     ? { data: { duplicate: false, allowed: true }, error: null }
     : { data: null, error: null },
@@ -101,7 +112,7 @@ export const forward = async () => {};
 export const deliver = async (_chat, text) => { state.delivered.push(String(text)); return {}; };
 export const sendSpoiler = async () => {};
 export const documentSend = async () => {};
-export const sendVoice = async () => {};
+export const sendVoice = async () => { state.voiceSent += 1; return {}; };
 export const react = async () => {};
 export const setFinalReaction = () => {};
 
@@ -139,6 +150,9 @@ export const systemPrompt = () => 'system public';
 export const maybeAlertAdminFailure = async () => {};
 export const maybeCelebrateStreak = async () => {};
 export const rememberAutoFacts = async () => [];
+export const isContinueRequest = () => false;
+export const CONTINUE_PROMPT = '';
+export const continueOrKeep = async (_db, _id, text) => text;
 export const recordMemoryUse = async () => {};
 export const usedMemories = () => [];
 export const checkUsage = async () => null;
@@ -182,7 +196,10 @@ export const pickFunBank = () => 'fun';
 export const rememberFun = () => {};
 export const parseReceiptJson = () => null;
 export const proposeReceipt = async () => {};
-export const synthesize = async () => new Uint8Array();
+export const synthesize = async () => {
+  if (state.speakError) throw Error('TTS_DOWN');
+  return { mp3: new Uint8Array([1]), seconds: 1 };
+};
 export const saveTasks = async () => {};
 export const scheduleRealTimer = async () => {};
 export const setReminder = async () => {};
@@ -252,8 +269,9 @@ export async function runBotPath(path, opts) {
     const m = {
       message_id: 10,
       text: opts.prompt,
+      ...(opts.voice ? { voice: { file_id: 'voice-1' } } : {}),
       from: { id: 7 },
-      chat: { id: 7, type: 'private' },
+      chat: { id: opts.chatId || 7, type: 'private' },
       reply_to_message: null,
     };
     if (path === 'gateway') {
@@ -272,6 +290,7 @@ export async function runBotPath(path, opts) {
       generateCalls: state.generateCalls,
       sent: state.sent,
       delivered: state.delivered,
+      voiceSent: state.voiceSent,
     };
   } finally {
     globalThis.fetch = realFetch;

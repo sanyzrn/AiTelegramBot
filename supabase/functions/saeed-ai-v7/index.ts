@@ -28,6 +28,10 @@ import { GUIDE_BUTTON } from "./core/menu.ts";
 import { doneTask, profile, saveTasks, scheduleRealTimer, setReminder } from "./core/life.ts";
 import { doc, media } from "./core/media.ts";
 import { parseVideoRequest } from "../_shared/video-link.ts";
+import { parseBankMessage } from "../_shared/finance-assistant.ts";
+import { proposeReceipt } from "../_shared/receipt.ts";
+import { continueOrKeep, isContinueRequest } from "../_shared/continuing.ts";
+import { parseNaturalReminder } from "../_shared/natural-reminder.ts";
 import { handleVideo } from "./core/video.ts";
 import type { TgMessage, TgUpdate } from "../_shared/telegram.ts";
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void };
@@ -123,6 +127,14 @@ async function message(original: TgMessage, update: number) {
   if (text && !text.startsWith("/") && !SPEAK.test(text) && (replied?.photo?.length || replied?.document))
     m = { ...m, text: "", caption: text, photo: replied.photo || null, document: replied.document || null, reply_to_message: null };
   if (m.photo || m.document) return mediaMessage(m, update, p);
+  // Pasted/forwarded bank SMS: a debit becomes a confirmed expense draft; a deposit is not an expense.
+  if (text && !text.startsWith("/")) {
+    const bank = parseBankMessage(text);
+    if (bank) {
+      if (bank.kind === "income") return send(chat, "💰 این پیام واریز به حسابت است؛ به‌عنوان هزینه ثبتش نمی‌کنم.");
+      return proposeReceipt(life(m.from), id, chat, { description: bank.description, amount: bank.amount }, "پیام بانکی");
+    }
+  }
   // Forwarded text: show an editable inbox draft; nothing is saved before confirmation.
   if (text && !text.startsWith("/") && (m.forward_origin || m.forward_date || m.forward_from)) {
     if (await proposeInboxFromText(life(m.from), id, chat, text, "forward", { sourceMessageId: m.message_id })) return;
@@ -229,6 +241,15 @@ async function message(original: TgMessage, update: number) {
   const typedGame = detectFunGame(text);
   if (typedGame) return startFunGame(id, chat, typedGame, update);
   if (await navigate(id, chat, text, p)) return;
+  // «بعدی» / «ادامه بده»: continue the previous answer of this chat, in voice or
+  // text conversations. Other pending modes and commands keep their own meaning.
+  if (text && p.pending_tool === "chat" && isContinueRequest(text)) {
+    const continued = await continueOrKeep(db, id, text, chat);
+    if (continued !== text) {
+      if (!(await charge(id, chat, update))) return;
+      return startWork(m, update, "chat", continued, null, { p, userAi: cachedAi });
+    }
+  }
   // YouTube / TikTok / Instagram links: download within Telegram's 50 MB limit and deliver the file.
   const videoRequest = parseVideoRequest((m.caption || text).trim());
   if (videoRequest) return handleVideo(id, chat, update, videoRequest);
@@ -257,6 +278,11 @@ async function message(original: TgMessage, update: number) {
   if (await adminInput(id, chat, text)) return;
   const directTimer = parseTimerRequest(text);
   if (directTimer) return scheduleRealTimer(id, chat, directTimer, update);
+  // Deterministic recurring reminders («هر پنجشنبه ساعت ۹ …») skip the intent classifier.
+  if (text && parseNaturalReminder(text)) {
+    if (!(await charge(id, chat, update))) return;
+    return setReminder(id, chat, text, update, await getAi());
+  }
   if (/(?:تایمر|زمان[‌\s-]*سنج|timer)/iu.test(text) &&
       /(?:بذار|بگذار|بزن|تنظیم\s*کن|ست\s*کن|شروع\s*کن|set|start)/iu.test(text) &&
       !/(?:چرا|چطور|کار\s*نمی[‌\s]*کن|\?|؟)/iu.test(text))
@@ -396,6 +422,10 @@ Deno.serve(async (req) => {
       v10_15_fun_fresh: true,
       v10_15_answer_format: true,
       v10_15_four_tones: true,
+      v10_17_finance: true,
+      v10_17_smart_reminders: true,
+      v10_17_voice_flow: true,
+      inline_mode: true,
       v10_9_progressive_replies: true,
     });
   // Diagnostics are privileged: they require the same secret as Telegram updates.

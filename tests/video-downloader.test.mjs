@@ -196,5 +196,5 @@ test('video download is wired into the processor, gateway, guide and config', ()
   const docker = read('services/video-downloader/Dockerfile');
   assert.match(docker, /yt-dlp/);
   assert.match(docker, /ffmpeg/);
-  assert.match(read('supabase/functions/_shared/version.ts'), /APP_VERSION = "10\.16\.\d+"/);
+  assert.match(read('supabase/functions/_shared/version.ts'), /APP_VERSION = "10\.17\.\d+"/);
 });

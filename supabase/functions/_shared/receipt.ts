@@ -26,7 +26,7 @@ export function parseReceiptJson(j: Record<string, unknown> | null): ReceiptDraf
 }
 
 /** Store the draft and ask; nothing reaches saeed_ai_expenses until ✅. */
-export async function proposeReceipt(c: LifeContext, id: number, chat: number, draft: ReceiptDraft) {
+export async function proposeReceipt(c: LifeContext, id: number, chat: number, draft: ReceiptDraft, label = "رسید") {
   const { data, error } = await c.db.from("saeed_ai_receipt_pending").insert({
     telegram_user_id: id, telegram_chat_id: chat, description: draft.description,
     amount_toman: draft.amount.toString(), expires_at: new Date(Date.now() + 86400000).toISOString(),
@@ -34,7 +34,7 @@ export async function proposeReceipt(c: LifeContext, id: number, chat: number, d
   if (error || !data?.id) throw Error("RECEIPT_SAVE");
   await c.tg("sendMessage", {
     chat_id: chat,
-    text: `🧾 از رسید این رو خوندم:\n• ${draft.description}: ${money(draft.amount)}\n\nثبتش کنم؟`,
+    text: `🧾 از ${label} این رو خوندم:\n• ${draft.description}: ${money(draft.amount)}\n\nثبتش کنم؟`,
     reply_markup: { inline_keyboard: [[
       { text: "✅ ثبت کن", callback_data: `rcpt:ok:${data.id}` },
       { text: "✏️ نه، خودم می‌نویسم", callback_data: `rcpt:no:${data.id}` },
