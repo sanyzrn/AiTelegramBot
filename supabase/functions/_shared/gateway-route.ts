@@ -2,6 +2,7 @@
 import { TOOLS, allButtons } from "./menu.ts";
 import { isLifeCommand, REMEMBER_THIS, REPLY_TRANSLATE } from "./life-commands.ts";
 import { detectFunGame } from "./fun.ts";
+import { isVideoDownloadRequest } from "./video-link.ts";
 
 /** Every reply-keyboard button is processor-owned. */
 export const MENUS = new Set(allButtons());
@@ -37,6 +38,8 @@ export function mustForward(m: Msg): boolean {
   if (m.document || m.photo || m.voice || m.audio) return true;
   if (isLifeCommand(text)) return true;
   if (detectFunGame(text)) return true;
+  // Supported YouTube / TikTok / Instagram links are downloaded by the processor.
+  if (isVideoDownloadRequest(text)) return true;
   if (REPLY_TRANSLATE.test(text) && (m.reply_to_message?.text || m.reply_to_message?.caption)) return true;
   if (REMEMBER_THIS.test(text) && (m.reply_to_message?.text || m.reply_to_message?.caption)) return true;
   return false;

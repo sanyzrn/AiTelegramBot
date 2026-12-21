@@ -12,6 +12,11 @@ export const TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN") || "",
   GH = Deno.env.get("GITHUB_TOKEN") || "",
   WEBAPP_URL = /^https:\/\//.test(Deno.env.get("WEBAPP_URL") || "") ? Deno.env.get("WEBAPP_URL")! : "",
   TTS_MODEL = Deno.env.get("GEMINI_TTS_MODEL") || "",
+  /** Base URL of the self-hosted video downloader worker (https only, no trailing slash). */
+  VIDEO_API_URL = /^https:\/\/\S+$/i.test((Deno.env.get("VIDEO_API_URL") || "").trim())
+    ? (Deno.env.get("VIDEO_API_URL") || "").trim().replace(/\/+$/, "")
+    : "",
+  VIDEO_API_KEY = (Deno.env.get("VIDEO_API_KEY") || "").trim(),
   BASE = (Deno.env.get("SUPABASE_URL") || "").replace(/\/$/, ""),
   ACCESS = readAccessEnv(Deno.env),
   LEGACY = ACCESS.legacy,

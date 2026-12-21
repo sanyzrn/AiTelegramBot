@@ -279,6 +279,7 @@ Deno.serve(async (req) => {
       search_model_configurable: true,
       search_live_facts_routing: true,
       chat_google_search_tool: true,
+      video_download: true,
       v10_rate_limit: true,
       v10_shared_engine: true,
       v10_life_routing: true,
