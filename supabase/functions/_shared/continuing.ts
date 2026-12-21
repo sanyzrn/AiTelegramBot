@@ -10,20 +10,23 @@ export const isContinueRequest = (text: string) => CONTINUE_RE.test(String(text 
 
 /**
  * Replace «بعدی» with a continuation instruction only when the user already has
- * at least one model answer. Any read failure leaves the text unchanged.
+ * at least one model answer in this same conversation. Any read failure leaves
+ * the text unchanged.
  */
 export async function continueOrKeep(
   // deno-lint-ignore no-explicit-any
   db: any,
   id: number,
   text: string,
+  chatId?: number,
 ): Promise<string> {
   const t = String(text || "").trim();
   if (!isContinueRequest(t)) return t;
   try {
-    const { data, error } = await db.from("telegram_chat_messages")
-      .select("id").eq("telegram_user_id", id).eq("role", "model")
-      .order("id", { ascending: false }).limit(1);
+    let query = db.from("telegram_chat_messages")
+      .select("id").eq("telegram_user_id", id).eq("role", "model");
+    if (Number.isSafeInteger(chatId)) query = query.eq("telegram_chat_id", chatId);
+    const { data, error } = await query.order("id", { ascending: false }).limit(1);
     if (error || !data?.length) return t;
     return CONTINUE_PROMPT;
   } catch {

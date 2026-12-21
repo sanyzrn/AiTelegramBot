@@ -241,9 +241,10 @@ async function message(original: TgMessage, update: number) {
   const typedGame = detectFunGame(text);
   if (typedGame) return startFunGame(id, chat, typedGame, update);
   if (await navigate(id, chat, text, p)) return;
-  // «بعدی» / «ادامه بده»: continue the previous answer, in voice or text conversations.
-  if (text && isContinueRequest(text)) {
-    const continued = await continueOrKeep(db, id, text);
+  // «بعدی» / «ادامه بده»: continue the previous answer of this chat, in voice or
+  // text conversations. Other pending modes and commands keep their own meaning.
+  if (text && p.pending_tool === "chat" && isContinueRequest(text)) {
+    const continued = await continueOrKeep(db, id, text, chat);
     if (continued !== text) {
       if (!(await charge(id, chat, update))) return;
       return startWork(m, update, "chat", continued, null, { p, userAi: cachedAi });

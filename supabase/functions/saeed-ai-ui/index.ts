@@ -25,6 +25,7 @@ import {
   inlineResult,
   parseInlineQuery,
 } from "../_shared/inline-mode.ts";
+import { checkUsage, usageLimitMessage, usageUnavailableMessage } from "../_shared/usage.ts";
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void };
 
 /**
@@ -62,15 +63,23 @@ async function syncBotName() {
 
 /** Latest inline query per user, so per-keystroke queries only answer the newest one. */
 const inlineLatest = new Map<number, string>();
+/** In-flight inline model call per user; a newer query cancels it so no paid request lingers. */
+const inlineAbort = new Map<number, AbortController>();
+const INLINE_DEBOUNCE_MS = 500;
+const INLINE_TIMEOUT_MS = 8000;
 const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function answerInline(iq: NonNullable<TgUpdate["inline_query"]>) {
   const uid = iq.from?.id;
   if (!uid) return;
   inlineLatest.set(uid, iq.id);
+  // A newer keystroke cancels the older query's in-flight request, not only its answer.
+  inlineAbort.get(uid)?.abort();
+  inlineAbort.delete(uid);
   // Telegram sends an inline query on every keystroke; debounce before any model call.
-  await waitMs(500);
-  if (inlineLatest.get(uid) !== iq.id) return;
+  await waitMs(INLINE_DEBOUNCE_MS);
+  const current = () => inlineLatest.get(uid) === iq.id;
+  if (!current()) return;
   const parsed = parseInlineQuery(iq.query || "");
   const replyWith = (results: unknown[], cacheTime = 0) =>
     tg("answerInlineQuery", { inline_query_id: iq.id, results, cache_time: cacheTime, is_personal: true });
@@ -84,21 +93,46 @@ async function answerInline(iq: NonNullable<TgUpdate["inline_query"]>) {
   }
   try {
     const ai = await userConfig(uid);
-    const result = await Promise.race([
-      generateChat(
-        ai.config,
-        ai.keys,
-        [{ role: "user", parts: [{ text: inlinePrompt(parsed.mode, parsed.text) }] }],
-        INLINE_SYSTEM,
-        { search: false },
-      ),
-      new Promise<never>((_, reject) => setTimeout(() => reject(Error("INLINE_TIMEOUT")), 8500)),
-    ]);
-    const answer = stripMarkdown(cleanAnswer(result.text || "", parsed.text)).trim();
-    if (!answer) throw Error("EMPTY");
-    await replyWith([inlineResult(parsed.mode, answer, iq.id)], 300);
+    if (!current()) return;
+    // Inline uses the same daily model cap as chat: no paid call past the limit
+    // or when usage cannot be verified. Personal-key users and the admin are exempt.
+    const guard = !ai.personal && !admin(uid) ? await checkUsage(db, uid) : null;
+    if (!current()) return;
+    if (guard && !guard.allowed) {
+      await replyWith([inlineErrorResult(guard.unavailable ? usageUnavailableMessage() : usageLimitMessage(guard))]);
+      return;
+    }
+    const controller = new AbortController();
+    inlineAbort.set(uid, controller);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([
+        generateChat(
+          ai.config,
+          ai.keys,
+          [{ role: "user", parts: [{ text: inlinePrompt(parsed.mode, parsed.text) }] }],
+          INLINE_SYSTEM,
+          { search: false, timeoutMs: INLINE_TIMEOUT_MS, signal: controller.signal },
+        ),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            reject(Error("INLINE_TIMEOUT"));
+          }, INLINE_TIMEOUT_MS);
+        }),
+      ]);
+      if (!current()) return;
+      const answer = stripMarkdown(cleanAnswer(result.text || "", parsed.text)).trim();
+      if (!answer) throw Error("EMPTY");
+      await replyWith([inlineResult(parsed.mode, answer, iq.id)], 300);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (inlineAbort.get(uid) === controller) inlineAbort.delete(uid);
+    }
   } catch (e) {
     console.error("INLINE", e instanceof Error ? e.message.slice(0, 60) : "ERR");
+    // A superseded query must not post an old answer or error on top of the new one.
+    if (!current()) return;
     await replyWith([inlineErrorResult("❌ الان نتونستم جواب بدم؛ چند لحظه بعد دوباره امتحان کن.")]).catch(() => {});
   }
 }

@@ -67,8 +67,13 @@ export function renderMonthly(x: MonthlyInput): string {
   const prevYear = p.month === 1 ? p.year - 1 : p.year;
   const prevMonth = p.month === 1 ? 12 : p.month - 1;
   const prevStart = zonedToUtc(prevYear, prevMonth, 1, 0, 0, 0, x.tz);
-  const elapsed = x.now.getTime() - monthStart.getTime();
-  const prevCut = Math.min(prevStart.getTime() + elapsed, monthStart.getTime());
+  // Same wall-clock moment in the previous month, clamped to that month's end.
+  // Wall-clock (not elapsed ms) keeps the cutoff correct across DST changes.
+  const prevLastDay = new Date(Date.UTC(prevYear, prevMonth, 0)).getUTCDate();
+  const prevCutDate = p.day > prevLastDay
+    ? monthStart
+    : zonedToUtc(prevYear, prevMonth, p.day, p.hour, p.minute, p.second, x.tz);
+  const prevCut = Math.min(prevCutDate.getTime(), monthStart.getTime());
 
   const current: MonthlyInput["expenses"] = [];
   const previous: MonthlyInput["expenses"] = [];

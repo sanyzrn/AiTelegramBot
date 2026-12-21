@@ -43,7 +43,9 @@ const BAD_NAMES = new Set([
 ]);
 
 const QUESTION = /[?؟]|(?:چیه|چیست|چرا|چطور|کیه|چقدر|کجا|آیا)/u;
-const NO_MEMORY = /(?:فراموش\s*کن|(?:ذخیره|ثبت|سیو|اسِیو|حفظ|اضافه)\s*نکن|یادم\s*نباشه|به\s*حافظه\s*نسپار|forget\s+(?:this|that)|(?:don'?t|do\s+not)\s+(?:save|remember|store))/iu;
+const NO_MEMORY = /(?:فراموش\s*کن|(?:ذخیره|ثبت|سیو|اسِیو|حفظ|اضافه)[\s‌]*(?:ش|اش|شو|شون|اینو|اونو|م|ت)?[\s‌]*نکن|یاد[مت]\s*نباشه|به\s*حافظه\s*نسپار|forget\s+(?:this|that)|(?:don'?t|do\s+not)\s+(?:save|remember|store))/iu;
+/** Negative clauses («... نیستم», «... ندارم», «نمی‌کنم») must not become positive facts. */
+const NEGATION = /(?:نیستم|نیستی|نیست|نیستیم|نیستید|نیستند|نیستش|نبودم|نبود|نشدم|نمی‌?شم|نمی‌?شوم|نمی‌?کنم|نمی‌?خورم|نمی‌?رم|نمی‌?دارم|ندارم|نداره|ندارد|نیام)(?=$|[\s.!،,؛:])/u;
 /** Quotes and examples are content the user is talking about, not facts about them. */
 const QUOTED_OR_EXAMPLE = /«[^»]+»|"[^"]+"|“[^”]+”|‘[^’]+’|(?:^|\n)\s*>|(?:مثلاً|مثلا|مثال|برای\s*مثال|به\s*عنوان\s*مثال|برای\s*نمونه|for\s+example|for\s+instance|e\.g\.)/iu;
 const OWN_COMMAND = /^(?:\/|یادت\s*(?:باشه|بمونه)|حافظه|به\s*خاطر\s*بسپار|remember\s+that)/iu;
@@ -95,16 +97,21 @@ function addInterest(out: string[], object: string, template: string) {
   if (!out.includes(fact)) out.push(fact);
 }
 
-function interestFacts(text: string): string[] {
+function dislikeFacts(text: string): string[] {
   const out: string[] = [];
+  const dislike = /(?:^|[،,.]\s*)(?:من\s+)?(?:از\s+)?(.{2,28}?)\s+(?:بدم\s*میاد|بدم\s*می‌آید|بدم\s+می‌آد|خوشم\s+نمیاد|خوشم\s+نمی‌آید|متنفرم)(?=$|[.!،,])/u.exec(text);
+  if (dislike) addInterest(out, dislike[1], "از {} خوشش نمی‌آید");
+  return out;
+}
+
+function interestFacts(text: string): string[] {
+  const out: string[] = [...dislikeFacts(text)];
   const like = /(?:^|[،,.]\s*)(?:من\s+)?(.{2,28}?)\s*(?:رو|را)?\s*(?:خیلی\s+|واقعاً?\s+)?(?:دوست\s*دارم|دوس\s*دارم)(?=$|[.!،,؛])/u.exec(text);
   if (like) addInterest(out, like[1], "{} را دوست دارد");
   const love = /(?:^|[،,.]\s*)(?:من\s+)?عاشق\s+(.{2,28}?)(?:\s*(?:هستم|ام|‌ام|م))(?=$|[.!،,])/u.exec(text);
   if (love) addInterest(out, love[1], "{} را خیلی دوست دارد");
   const into = /(?:^|[،,.]\s*)(?:من\s+)?به\s+(.{2,28}?)\s+علاقه\s*(?:دارم|داره|مندم)(?=$|[.!،,])/u.exec(text);
   if (into) addInterest(out, into[1], "به {} علاقه دارد");
-  const dislike = /(?:^|[،,.]\s*)(?:من\s+)?(?:از\s+)?(.{2,28}?)\s+(?:بدم\s*میاد|بدم\s*می‌آید|بدم\s+می‌آد|خوشم\s+نمیاد|خوشم\s+نمی‌آید|متنفرم)(?=$|[.!،,])/u.exec(text);
-  if (dislike) addInterest(out, dislike[1], "از {} خوشش نمی‌آید");
   const en = /\bI\s+(?:really\s+)?(?:like|love|enjoy)\s+([A-Za-z][A-Za-z\s]{1,28}?)(?=$|[.!])/i.exec(text);
   if (en) addInterest(out, en[1], "{} را دوست دارد");
   return out;
@@ -153,13 +160,27 @@ export function extractAutoFacts(text: string): string[] {
   const facts: string[] = [];
   for (const segment of raw.split(/[\n.!؟?]+/u).map((s) => s.trim()).filter(Boolean)) {
     if (QUESTION.test(segment)) continue;
-    for (const candidate of [...familyNameFacts(segment), ...petNameFacts(segment), ...profileFacts(segment), ...interestFacts(segment)]) {
+    // A negated clause may still state a dislike, but never a positive fact.
+    const candidates = NEGATION.test(segment)
+      ? dislikeFacts(segment)
+      : [...familyNameFacts(segment), ...petNameFacts(segment), ...profileFacts(segment), ...interestFacts(segment)];
+    for (const candidate of candidates) {
       const fact = clean(candidate);
       if (fact.length < 3 || fact.length > 300 || looksTimed(fact)) continue;
       if (!facts.includes(fact)) facts.push(fact);
     }
   }
   return facts.slice(0, 2);
+}
+
+/** One value per slot: a correction replaces the old fact instead of contradicting it. */
+function factKey(fact: string): string | null {
+  const name = /^اسم\s+(\S+)\s/u.exec(fact);
+  if (name) return "اسم " + name[1];
+  if (/^شغلش\s/u.test(fact)) return "شغل";
+  if (/^سنش\s/u.test(fact)) return "سن";
+  if (/^اهل\s/u.test(fact)) return "اهل";
+  return null;
 }
 
 /** Save extracted facts, skipping duplicates and respecting the 30-fact cap. */
@@ -170,12 +191,33 @@ export async function rememberAutoFacts(
   text: string,
 ): Promise<string[]> {
   try {
-    const facts = extractAutoFacts(text);
-    if (!facts.length) return [];
-    const { data, error } = await db.from("saeed_ai_memories").select("fact")
+    const extracted = extractAutoFacts(text);
+    if (!extracted.length) return [];
+    // Within one message the newest value for a slot wins.
+    const facts: string[] = [];
+    for (const f of extracted) {
+      const k = factKey(f);
+      if (k) {
+        const old = facts.findIndex((x) => factKey(x) === k);
+        if (old >= 0) facts.splice(old, 1);
+      }
+      facts.push(f);
+    }
+    const { data, error } = await db.from("saeed_ai_memories").select("id,fact")
       .eq("telegram_user_id", id).limit(MAX_MEMORIES);
     if (error) return [];
-    const existing = new Set((data || []).map((x: { fact: string }) => String(x.fact)));
+    const rows = (data || []) as { id: number; fact: string }[];
+    const existing = new Set(rows.map((x) => String(x.fact)));
+    const stale = rows.filter((row) => {
+      const rowKey = factKey(String(row.fact));
+      return rowKey !== null && facts.some((f) => factKey(f) === rowKey && f !== String(row.fact));
+    });
+    if (stale.length) {
+      const { error: deleteError } = await db.from("saeed_ai_memories").delete()
+        .eq("telegram_user_id", id).in("id", stale.map((x) => x.id));
+      if (deleteError) return [];
+      for (const row of stale) existing.delete(String(row.fact));
+    }
     const room = Math.max(0, MAX_MEMORIES - existing.size);
     const fresh = facts.filter((f) => !existing.has(f)).slice(0, room);
     if (!fresh.length) return [];

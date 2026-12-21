@@ -179,9 +179,9 @@ test('«بعدی» continues the previous answer only when an answer exists', as
   const conversation = read('saeed-ai-ui/core/conversation.ts');
   const processor = read('saeed-ai-v7/index.ts');
   const work = read('saeed-ai-v7/core/work.ts');
-  assert.match(conversation, /continueOrKeep\(db, id, prompt\)/);
+  assert.match(conversation, /continueOrKeep\(db, id, prompt, chatId\)/);
   assert.match(processor, /isContinueRequest\(text\)/);
-  assert.match(processor, /continueOrKeep\(db, id, text\)/);
+  assert.match(processor, /continueOrKeep\(db, id, text, chat\)/);
   assert.match(work, /Voice in → voice out/);
   assert.match(work, /sendVoice\(TOKEN, chat, spoken\.mp3, spoken\.seconds\)/);
 });

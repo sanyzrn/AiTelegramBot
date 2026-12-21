@@ -99,12 +99,14 @@ export function generateChat(
   keys: AiKeys,
   contents: Content[],
   system: string,
-  opts: { search: boolean; onDelta?: (full: string) => void },
+  opts: { search: boolean; onDelta?: (full: string) => void; timeoutMs?: number; signal?: AbortSignal },
 ) {
   return generate(s, keys, contents, system, {
     search: opts.search,
     retry: true,
     ...(opts.onDelta ? { onDelta: opts.onDelta } : {}),
+    ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+    ...(opts.signal ? { signal: opts.signal } : {}),
   });
 }
 

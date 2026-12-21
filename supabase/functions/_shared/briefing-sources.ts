@@ -63,10 +63,12 @@ export async function fetchCityWeather(city: CityRef, fetcher: Fetcher = fetch, 
     if (!tz) return null;
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(now));
     if (j?.daily?.time?.[0] !== today) return null;
-    const low = Number(j.daily.temperature_2m_min?.[0]);
-    const high = Number(j.daily.temperature_2m_max?.[0]);
-    const rain = Number(j.daily.precipitation_probability_max?.[0]);
-    const temp = Number(j.current?.temperature_2m);
+    // Missing/null values must not become 0 (a guessed reading would fire alerts).
+    const num = (v: unknown) => (v === null || v === undefined || v === "" ? NaN : Number(v));
+    const low = num(j.daily.temperature_2m_min?.[0]);
+    const high = num(j.daily.temperature_2m_max?.[0]);
+    const rain = num(j.daily.precipitation_probability_max?.[0]);
+    const temp = num(j.current?.temperature_2m);
     if (![low, high, rain, temp].every(Number.isFinite) || low < -80 || high > 65 || low > high || rain < 0 || rain > 100) return null;
     const label = String(city.label || 'شهر تو').slice(0, 80);
     const updatedRaw = String(j.current?.time || '');

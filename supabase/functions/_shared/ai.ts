@@ -24,7 +24,16 @@ export type GenerateOptions = {
   retry?: boolean;
   /** When set (and search is off), answer text streams live and this gets the accumulated text. */
   onDelta?: (full: string) => void;
+  /** External cancellation (for example a newer inline query or a hard deadline). */
+  signal?: AbortSignal;
 };
+
+/** Request abort signal: provider timeout combined with an optional caller signal. */
+function requestSignal(opts: GenerateOptions): AbortSignal {
+  const timeout = AbortSignal.timeout(opts.timeoutMs || 90000);
+  if (!opts.signal) return timeout;
+  return typeof AbortSignal.any === "function" ? AbortSignal.any([timeout, opts.signal]) : opts.signal;
+}
 
 /** Audio container mapping for OpenRouter input_audio parts. */
 function audioFormat(mime: string): string {
@@ -151,7 +160,7 @@ async function request(
         method: "POST",
         headers: { "x-goog-api-key": keys.gemini, "Content-Type": "application/json" },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(opts.timeoutMs || 90000),
+        signal: requestSignal(opts),
       },
     );
     if (!r.ok) throw Error("AI_" + r.status);
@@ -210,7 +219,7 @@ async function request(
     method: "POST",
     headers,
     body: JSON.stringify({ model, messages, max_tokens: Math.min(opts.maxTokens || 4096, 4096) }),
-    signal: AbortSignal.timeout(opts.timeoutMs || 90000),
+    signal: requestSignal(opts),
     // A user-supplied host must not bounce the request (and key) to another address.
     ...(custom ? { redirect: "error" as const } : {}),
   });
@@ -274,7 +283,7 @@ async function streamGemini(
         contents,
         generationConfig: { maxOutputTokens: opts.maxTokens || 8192 },
       }),
-      signal: AbortSignal.timeout(opts.timeoutMs || 90000),
+      signal: requestSignal(opts),
     },
   );
   if (!r.ok) throw Error("AI_" + r.status);
@@ -365,7 +374,7 @@ async function streamOpenAiCompat(
       stream: true,
       stream_options: { include_usage: true },
     }),
-    signal: AbortSignal.timeout(opts.timeoutMs || 90000),
+    signal: requestSignal(opts),
     ...(custom ? { redirect: "error" as const } : {}),
   });
   if (r.status === 400) throw await classifyBadRequest(r, kinds);

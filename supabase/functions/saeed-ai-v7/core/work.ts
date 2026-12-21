@@ -40,6 +40,7 @@ import { failMessage as aiFailMessage, type AiErrorContext } from "../../_shared
 import { resolveCapabilities, modalityErrorCode, type Modality } from "../../_shared/capabilities.ts";
 import { parseReceiptJson, proposeReceipt, RECEIPT_PROMPT } from "../../_shared/receipt.ts";
 import { sendVoice, synthesize } from "../../_shared/tts.ts";
+import { CONTINUE_PROMPT } from "../../_shared/continuing.ts";
 import { ADMIN, TOKEN, TTS_MODEL, admin, db } from "./state.ts";
 import { documentSend, pref, save, userCfg, type Pref } from "./admin.ts";
 import type { BotConfig } from "../../_shared/bot-config.ts";
@@ -581,7 +582,7 @@ async function work(
     // automatically through the shared planner; unclear references ask.
     let clarify = "",
       searchInput: string | null = null;
-    if (plainTextChat && tool === "chat" && chatCtx) {
+    if (plainTextChat && tool === "chat" && chatCtx && prompt !== CONTINUE_PROMPT) {
       const plan = planWebTurn(history, prompt, query);
       if (plan.route === "web") {
         tool = "web";
