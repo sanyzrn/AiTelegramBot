@@ -4,7 +4,7 @@
 
 ### Telegram-native AI assistant with a secure Mini App, personal API keys, automation, and provider-first AI.
 
-[![Release](https://img.shields.io/badge/release-v10.15.1-6f42c1?style=flat-square)](./supabase/functions/_shared/version.ts)
+[![Release](https://img.shields.io/badge/release-v10.16.0-6f42c1?style=flat-square)](./supabase/functions/_shared/version.ts)
 [![Regression Tests](https://github.com/sanyzrn/AiTelegramBot/actions/workflows/v9-regression.yml/badge.svg?branch=main)](https://github.com/sanyzrn/AiTelegramBot/actions/workflows/v9-regression.yml)
 [![Typecheck](https://github.com/sanyzrn/AiTelegramBot/actions/workflows/shared-typecheck.yml/badge.svg?branch=main)](https://github.com/sanyzrn/AiTelegramBot/actions/workflows/shared-typecheck.yml)
 [![Migrations](https://github.com/sanyzrn/AiTelegramBot/actions/workflows/migrations-check.yml/badge.svg?branch=main)](https://github.com/sanyzrn/AiTelegramBot/actions/workflows/migrations-check.yml)
@@ -32,6 +32,7 @@ Nexa follows a **provider-first architecture**: the selected provider and model 
 | 🔑 **Personal API keys** | Self-service BYOK for Gemini/OpenRouter/custom OpenAI-compatible endpoints, stored server-side in Supabase Vault |
 | 🌐 **Live search** | Provider-aware grounded web search with source handling |
 | 🖼️ **Media & files** | Images, OCR, voice, audio, PDF and document analysis |
+| 🎬 **Video links** | YouTube, TikTok and Instagram links arrive as a video or audio file (up to Telegram's 50 MB bot upload limit) |
 | ⏰ **Life tools** | Reminders, recurring schedules, tasks, expenses, shopping lists and memories |
 | 📊 **Mini App** | Telegram-native dashboard for tasks, reminders, expenses, shopping, settings and analytics |
 | ☀️ **Briefings** | Scheduled morning briefing, weather, market context, tasks and reminders |
@@ -157,6 +158,8 @@ Host [`webapp/index.html`](webapp/index.html) on HTTPS and set `WEBAPP_URL` to t
 .
 ├── .github/workflows/        # CI, migration checks and production deployment
 ├── docs/                     # Architecture notes, reviews and changelog
+├── services/
+│   └── video-downloader/     # Optional yt-dlp + ffmpeg worker for video links
 ├── supabase/
 │   ├── functions/
 │   │   ├── _shared/          # Shared AI, routing and business logic
@@ -200,6 +203,6 @@ A production deployment is considered healthy only when the deployment workflow 
 
 Built for Telegram. Designed to stay useful after the novelty wears off.
 
-**Nexa · v10.13.0**
+**Nexa · v10.16.0**
 
 </div>

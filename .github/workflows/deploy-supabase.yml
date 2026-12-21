@@ -171,7 +171,7 @@ jobs:
             payload="$(curl --fail --silent --show-error --retry 3 --retry-delay 2 "$base/$fn?health=$(date +%s)")"
             printf '%s' "$payload" | jq -e --arg v "$APP_VERSION" '.configured == true and .version == $v' >/dev/null || { echo "::error::Live release mismatch: $fn"; exit 1; }
             case "$fn" in
-              saeed-ai-v7) printf '%s' "$payload" | jq -e '.v9_recurring == true and .v9_briefings == true and .v9_callback_refresh == true and .v10_shared_engine == true and .v10_receipts == true' >/dev/null ;;
+              saeed-ai-v7) printf '%s' "$payload" | jq -e '.v9_recurring == true and .v9_briefings == true and .v9_callback_refresh == true and .v10_shared_engine == true and .v10_receipts == true and .video_download == true' >/dev/null ;;
               saeed-ai-ui) printf '%s' "$payload" | jq -e '.v9_auto_tool_routing == true and .v9_callback_fast_ack == true and .v10_rate_limit == true' >/dev/null ;;
               saeed-ai-webapp) printf '%s' "$payload" | jq -e '.v10_webapp == true' >/dev/null ;;
               nexa-admin) printf '%s' "$payload" | jq -e '.admin_dashboard == true' >/dev/null ;;

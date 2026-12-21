@@ -5,6 +5,14 @@
 
 # Nexa · Telegram bot
 
+## v10.16.0 video-link downloads within Telegram's 50 MB limit
+
+- **Send a video link, get the video.** YouTube (watch, Shorts, youtu.be, Live, Music), TikTok (including vm./vt. short links) and Instagram Reels/Posts/TV links are detected by `_shared/video-link.ts` and handled by `saeed-ai-v7/core/video.ts`. A bare link works; «دانلود کن» / «بفرست» / «برام» and similar words are accepted next to the link. Add «فقط صدا» / «mp3» / «audio» to receive an audio file instead. Questions about a link («این ویدئو رو خلاصه کن …») stay normal chat.
+- **Telegram's limits are enforced.** The file is uploaded with `sendVideo` / `sendAudio` multipart (cloud Bot API cap: 50 MB). Anything above 47 MiB is refused with a Persian explanation instead of failing at upload. Captions show title, duration, quality and size. Long videos are downloaded at 480p/360p and re-encoded with H.264/AAC when needed; if they still cannot fit, the bot suggests «فقط صدا». Timeouts fit a free-plan Edge Function background task (~150 s).
+- **Separate downloader worker.** Edge Functions cannot run `yt-dlp`/`ffmpeg`, so `services/video-downloader/` adds a dependency-free Node service (Dockerfile with `yt-dlp[default]`, Node as the yt-dlp JS runtime, and ffmpeg) exposing `POST /download` and `GET /health`. Configure `VIDEO_API_URL` (https base URL) and `VIDEO_API_KEY`; without them the bot replies that the feature is not enabled yet. Private/unavailable, busy, timeout, auth and too-large failures each have their own message and never crash the router.
+- **Routing.** The gateway forwards supported video-link messages straight to the processor without an AI call; the guide page lists the feature. No database migration; `SCHEMA_VERSION` is unchanged.
+- **Health flags:** `video_download` on both entrypoints.
+
 ## v10.15.1 reliability fixes and cleanup
 
 - **Admin approve button fixed.** The callback regex in `saeed-ai-ui/index.ts` matched `nexa:approve:<id>` again, so «✅ افزودن این کاربر» actually approves the pending user.

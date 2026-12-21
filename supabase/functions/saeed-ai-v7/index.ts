@@ -27,6 +27,8 @@ import { MENU, TOOLS, keyboard, navigate, rows, show } from "./core/ui.ts";
 import { GUIDE_BUTTON } from "./core/menu.ts";
 import { doneTask, profile, saveTasks, scheduleRealTimer, setReminder } from "./core/life.ts";
 import { doc, media } from "./core/media.ts";
+import { parseVideoRequest } from "../_shared/video-link.ts";
+import { handleVideo } from "./core/video.ts";
 import type { TgMessage, TgUpdate } from "../_shared/telegram.ts";
 declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void };
 
@@ -227,6 +229,9 @@ async function message(original: TgMessage, update: number) {
   const typedGame = detectFunGame(text);
   if (typedGame) return startFunGame(id, chat, typedGame, update);
   if (await navigate(id, chat, text, p)) return;
+  // YouTube / TikTok / Instagram links: download within Telegram's 50 MB limit and deliver the file.
+  const videoRequest = parseVideoRequest((m.caption || text).trim());
+  if (videoRequest) return handleVideo(id, chat, update, videoRequest);
   // Persian-digit input is the norm here; «انجام شد ۳» must work like «انجام شد 3».
   const doneM = /^انجام\s*شد\s*([۰-۹\d]{1,2})$/u.exec(text);
   if (doneM) return doneTask(id, chat, Number(normalizeTimerDigits(doneM[1])));
@@ -362,6 +367,7 @@ Deno.serve(async (req) => {
       documents: true,
       voice: true,
       github: true,
+      video_download: true,
       v10_shared_engine: true,
       v10_rich_text: true,
       v10_pdf: true,
