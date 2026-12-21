@@ -206,22 +206,26 @@ test('migration order, version marker and deploy object gate stay in sync', () =
   const dir = new URL('../supabase/migrations/', import.meta.url);
   const files = readdirSync(dir).filter((name) => /^\d{14}_.+\.sql$/.test(name)).sort();
   const newest = files.at(-1);
-  assert.equal(newest.slice(0, 14), '20261211160000');
+  assert.equal(newest.slice(0, 14), '20261221000000');
   assert.equal(newest.slice(0, 14), SCHEMA_VERSION);
   assert.ok(newest.slice(0, 14) > '20261211150000', 'new migration is after the previous marker');
   assert.ok(!files.some((name) => name.startsWith('20261211130000_')), 'old premature migration name is gone');
 
   const migration = readFileSync(new URL(newest, dir), 'utf8');
-  assert.match(migration, /saeed_ai_schema_version\(\)[\s\S]*?SELECT '20261211160000'/);
+  assert.match(migration, /saeed_ai_schema_version\(\)[\s\S]*?SELECT '20261221000000'/);
+  assert.match(migration, /CREATE OR REPLACE FUNCTION public\.saeed_ai_memory_correct/);
+  assert.match(migration, /CREATE OR REPLACE FUNCTION public\.saeed_ai_inline_claim/);
+  assert.match(migration, /CREATE OR REPLACE FUNCTION public\.saeed_ai_inline_finish/);
+  assert.match(migration, /pg_advisory_xact_lock/);
+  const featureMigration = readFileSync(new URL('20261211160000_nexa_v1016_inbox_memory_day_search_sources.sql', dir), 'utf8');
   for (const object of [
     'saeed_ai_notes', 'saeed_ai_inbox_pending', 'saeed_ai_memory_uses',
     'auto_memory_enabled', 'pending_ref', 'day_snooze_at', 'source_kind', 'source_ref', 'message_ref',
     'saeed_ai_inbox_confirm', 'saeed_ai_inbox_undo',
-  ]) assert.ok(migration.includes(object), `migration defines ${object}`);
-  assert.match(migration, /CREATE OR REPLACE FUNCTION public\.saeed_ai_inbox_confirm/);
-  assert.match(migration, /CREATE OR REPLACE FUNCTION public\.saeed_ai_inbox_undo/);
-  assert.match(migration, /FOR UPDATE/);
-  assert.match(migration, /FOR UPDATE/);
+  ]) assert.ok(featureMigration.includes(object), `migration defines ${object}`);
+  assert.match(featureMigration, /CREATE OR REPLACE FUNCTION public\.saeed_ai_inbox_confirm/);
+  assert.match(featureMigration, /CREATE OR REPLACE FUNCTION public\.saeed_ai_inbox_undo/);
+  assert.match(featureMigration, /FOR UPDATE/);
 
   const workflow = readFileSync(new URL('../.github/workflows/deploy-supabase.yml', import.meta.url), 'utf8');
   const gate = workflow.split('Refuse to deploy onto a database that lacks the required migrations', 2)[1];

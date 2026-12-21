@@ -10,6 +10,12 @@ CREATE TRIGGER test_fail_inbox_item_trg
   BEFORE INSERT ON public.saeed_ai_tasks
   FOR EACH ROW WHEN (NEW.telegram_user_id = 902 AND NEW.task = 'FAIL')
   EXECUTE FUNCTION public.test_fail_inbox_item();
+CREATE OR REPLACE FUNCTION public.test_fail_memory_item() RETURNS trigger
+LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'TEST_FAIL_MEMORY'; END $$;
+CREATE TRIGGER test_fail_memory_item_trg
+  BEFORE INSERT ON public.saeed_ai_memories
+  FOR EACH ROW WHEN (NEW.telegram_user_id = 903 AND NEW.fact = 'اهل FAIL است')
+  EXECUTE FUNCTION public.test_fail_memory_item();
 
 DO $$
 DECLARE
@@ -18,14 +24,18 @@ DECLARE
   res jsonb;
   v_text text;
 BEGIN
-  ASSERT public.saeed_ai_schema_version() = '20261211160000', 'schema marker advanced';
+  ASSERT public.saeed_ai_schema_version() = '20261221000000', 'schema marker advanced';
   ASSERT to_regclass('public.saeed_ai_notes') IS NOT NULL, 'notes table exists';
   ASSERT to_regclass('public.saeed_ai_inbox_pending') IS NOT NULL, 'inbox table exists';
   ASSERT to_regclass('public.saeed_ai_memory_uses') IS NOT NULL, 'memory uses table exists';
   ASSERT to_regprocedure('public.saeed_ai_inbox_confirm(bigint,bigint,bigint,jsonb,timestamptz)') IS NOT NULL, 'confirm RPC exists';
   ASSERT to_regprocedure('public.saeed_ai_inbox_undo(bigint,bigint)') IS NOT NULL, 'undo RPC exists';
+  ASSERT to_regprocedure('public.saeed_ai_memory_correct(bigint,jsonb,integer)') IS NOT NULL, 'memory correction RPC exists';
+  ASSERT to_regprocedure('public.saeed_ai_inline_claim(bigint,bigint,text,text)') IS NOT NULL, 'inline claim RPC exists';
+  ASSERT to_regprocedure('public.saeed_ai_inline_finish(bigint,bigint,text,text,text,integer,integer,text)') IS NOT NULL, 'inline finish RPC exists';
   ASSERT NOT has_function_privilege('anon', 'public.saeed_ai_inbox_confirm(bigint,bigint,bigint,jsonb,timestamptz)', 'EXECUTE');
   ASSERT NOT has_function_privilege('authenticated', 'public.saeed_ai_inbox_undo(bigint,bigint)', 'EXECUTE');
+  ASSERT NOT has_function_privilege('anon', 'public.saeed_ai_memory_correct(bigint,jsonb,integer)', 'EXECUTE');
 
   -- Existing rows keep their values; new columns default safely.
   SELECT tone, answer_length, language, keyboard_page, auto_memory_enabled, pending_ref
@@ -38,6 +48,27 @@ BEGIN
   ASSERT r.source_kind IS NULL AND r.source_ref IS NULL AND r.updated_at IS NULL, 'existing memory source stays unknown';
   SELECT day_snooze_at INTO v_text FROM public.saeed_ai_reminders WHERE telegram_user_id = 900;
   ASSERT v_text IS NULL, 'existing reminder snooze stays empty';
+
+  -- Memory correction is one transaction: one value per slot and rollback on failure.
+  INSERT INTO public.saeed_ai_memories (telegram_user_id, fact, source_kind, source_ref)
+  VALUES (903, 'اهل تبریز است', 'auto', 'chat'), (903, 'فوتبال را دوست دارد', 'auto', 'chat');
+  res := public.saeed_ai_memory_correct(903, '["اهل تهرون است"]'::jsonb, 30);
+  ASSERT res = '["اهل تهرون است"]'::jsonb, 'memory correction saved';
+  ASSERT (SELECT count(*) FROM public.saeed_ai_memories WHERE telegram_user_id = 903 AND fact LIKE 'اهل %') = 1, 'one origin value';
+  ASSERT EXISTS (SELECT 1 FROM public.saeed_ai_memories WHERE telegram_user_id = 903 AND fact = 'اهل تهرون است'), 'new origin kept';
+  ASSERT EXISTS (SELECT 1 FROM public.saeed_ai_memories WHERE telegram_user_id = 903 AND fact = 'فوتبال را دوست دارد'), 'unrelated fact kept';
+  PERFORM public.saeed_ai_memory_correct(903, '["اهل شیراز است"]'::jsonb, 30);
+  PERFORM public.saeed_ai_memory_correct(903, '["اهل مشهد است"]'::jsonb, 30);
+  ASSERT (SELECT count(*) FROM public.saeed_ai_memories WHERE telegram_user_id = 903 AND fact LIKE 'اهل %') = 1, 'two corrections leave one value';
+  ASSERT EXISTS (SELECT 1 FROM public.saeed_ai_memories WHERE telegram_user_id = 903 AND fact = 'اهل مشهد است'), 'latest correction wins';
+  BEGIN
+    PERFORM public.saeed_ai_memory_correct(903, '["اهل FAIL است"]'::jsonb, 30);
+    RAISE EXCEPTION 'expected memory failure';
+  EXCEPTION WHEN others THEN
+    IF SQLERRM = 'expected memory failure' THEN RAISE; END IF;
+  END;
+  ASSERT EXISTS (SELECT 1 FROM public.saeed_ai_memories WHERE telegram_user_id = 903 AND fact = 'اهل مشهد است'), 'failed transaction keeps the previous value';
+  ASSERT NOT EXISTS (SELECT 1 FROM public.saeed_ai_memories WHERE telegram_user_id = 903 AND fact = 'اهل FAIL است'), 'failed transaction saves nothing';
 
   -- New pending tool states are accepted.
   UPDATE public.telegram_bot_preferences SET pending_tool = 'memory_edit', pending_ref = 1 WHERE telegram_user_id = 900;
@@ -121,5 +152,7 @@ END $$;
 
 DROP TRIGGER test_fail_inbox_item_trg ON public.saeed_ai_tasks;
 DROP FUNCTION public.test_fail_inbox_item();
+DROP TRIGGER test_fail_memory_item_trg ON public.saeed_ai_memories;
+DROP FUNCTION public.test_fail_memory_item();
 ROLLBACK;
 \echo UPGRADE_OK

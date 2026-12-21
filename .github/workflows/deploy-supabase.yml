@@ -67,7 +67,7 @@ jobs:
           grep -Fq 'X-Telegram-Bot-Api-Secret-Token' supabase/functions/saeed-ai-ui/index.ts
           grep -Fq 'X-Saeed-Cron-Secret' supabase/functions/saeed-ai-reminders/index.ts
           grep -Fq 'saeed_ai_authenticate_reminder_cron' supabase/functions/saeed-ai-reminders/index.ts
-          for migration in 20260917000000_saeed_ai_base_schema.sql 20260920090000_saeed_ai_reminders_tasks.sql 20260920205000_saeed_ai_v8_preference_states.sql 20260920205100_saeed_ai_v8_vault_cron_auth.sql 20260921040749_saeed_ai_v91_keyboard_page_states.sql 20260921120000_saeed_ai_v93_briefing_city.sql 20260922120000_saeed_ai_v10_life_upgrades.sql 20261211160000_nexa_v1016_inbox_memory_day_search_sources.sql; do
+          for migration in 20260917000000_saeed_ai_base_schema.sql 20260920090000_saeed_ai_reminders_tasks.sql 20260920205000_saeed_ai_v8_preference_states.sql 20260920205100_saeed_ai_v8_vault_cron_auth.sql 20260921040749_saeed_ai_v91_keyboard_page_states.sql 20260921120000_saeed_ai_v93_briefing_city.sql 20260922120000_saeed_ai_v10_life_upgrades.sql 20261211160000_nexa_v1016_inbox_memory_day_search_sources.sql 20261221000000_nexa_atomic_memory_and_inline_claim.sql; do
             test -s "supabase/migrations/$migration"
           done
           for fn in saeed-ai-v7 saeed-ai-ui; do
@@ -123,6 +123,9 @@ jobs:
                 case when to_regclass('public.saeed_ai_memory_uses') is null then 'table:saeed_ai_memory_uses' end,
                 case when to_regprocedure('public.saeed_ai_inbox_confirm(bigint,bigint,bigint,jsonb,timestamptz)') is null then 'function:saeed_ai_inbox_confirm' end,
                 case when to_regprocedure('public.saeed_ai_inbox_undo(bigint,bigint)') is null then 'function:saeed_ai_inbox_undo' end,
+                case when to_regprocedure('public.saeed_ai_memory_correct(bigint,jsonb,integer)') is null then 'function:saeed_ai_memory_correct' end,
+                case when to_regprocedure('public.saeed_ai_inline_claim(bigint,bigint,text,text)') is null then 'function:saeed_ai_inline_claim' end,
+                case when to_regprocedure('public.saeed_ai_inline_finish(bigint,bigint,text,text,text,integer,integer,text)') is null then 'function:saeed_ai_inline_finish' end,
                 case when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'telegram_bot_preferences' and column_name = 'auto_memory_enabled') then 'column:telegram_bot_preferences.auto_memory_enabled' end,
                 case when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'telegram_bot_preferences' and column_name = 'pending_ref') then 'column:telegram_bot_preferences.pending_ref' end,
                 case when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'saeed_ai_reminders' and column_name = 'day_snooze_at') then 'column:saeed_ai_reminders.day_snooze_at' end,

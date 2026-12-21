@@ -114,7 +114,25 @@ BEGIN
   ASSERT NOT has_table_privilege('anon','public.nexa_admin_api_keys','SELECT'), 'metadata private';
 END $$;
 
-DO $$ BEGIN ASSERT public.saeed_ai_schema_version() = '20261211160000', 'schema version'; END $$;
+-- Atomic memory correction and persistent inline claims.
+DO $$ DECLARE res jsonb; row record; BEGIN
+  INSERT INTO public.saeed_ai_memories (telegram_user_id, fact, source_kind, source_ref)
+  VALUES (903, 'اهل تبریز است', 'auto', 'chat'), (903, 'فوتبال را دوست دارد', 'auto', 'chat');
+  res := public.saeed_ai_memory_correct(903, '["اهل تهرون است"]'::jsonb, 30);
+  ASSERT res = '["اهل تهرون است"]'::jsonb, 'memory correction returns saved fact';
+  ASSERT (SELECT count(*) FROM public.saeed_ai_memories WHERE telegram_user_id = 903 AND fact LIKE 'اهل %') = 1, 'one origin fact';
+  ASSERT EXISTS (SELECT 1 FROM public.saeed_ai_memories WHERE telegram_user_id = 903 AND fact = 'اهل تهرون است'), 'new origin saved';
+  ASSERT EXISTS (SELECT 1 FROM public.saeed_ai_memories WHERE telegram_user_id = 903 AND fact = 'فوتبال را دوست دارد'), 'unrelated fact kept';
+  ASSERT public.saeed_ai_inline_claim(910001, 903, 'gemini', 'mock') = true, 'first inline claim wins';
+  ASSERT public.saeed_ai_inline_claim(910001, 903, 'gemini', 'mock') = false, 'second inline claim loses';
+  ASSERT public.saeed_ai_inline_finish(910001, 903, 'gemini', 'mock', 'success', 120, 30) = true, 'inline usage stored';
+  SELECT * INTO row FROM public.saeed_ai_metrics WHERE telegram_update_id = 910001;
+  ASSERT row.status = 'success' AND row.input_tokens = 120 AND row.output_tokens = 30, 'inline usage values';
+  ASSERT NOT has_function_privilege('anon', 'public.saeed_ai_memory_correct(bigint,jsonb,integer)', 'EXECUTE');
+  ASSERT NOT has_function_privilege('authenticated', 'public.saeed_ai_inline_claim(bigint,bigint,text,text)', 'EXECUTE');
+  ASSERT NOT has_function_privilege('anon', 'public.saeed_ai_inline_finish(bigint,bigint,text,text,text,integer,integer,text)', 'EXECUTE');
+END $$;
+DO $$ BEGIN ASSERT public.saeed_ai_schema_version() = '20261221000000', 'schema version'; END $$;
 DO $$ BEGIN ASSERT (SELECT count(*) FROM cron.job WHERE jobname IN ('telegram-chat-expire-15m','saeed-ai-v6-private-retention','saeed-ai-quota-prune','saeed-ai-reminders-every-minute')) = 4, 'cron jobs'; END $$;
 DO $$ BEGIN INSERT INTO public.telegram_bot_preferences (telegram_user_id, keyboard_page) VALUES (43, 'guide'); END $$;
 -- Scheduled AI recovery consumes stale receipts once, not intact workers.

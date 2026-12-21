@@ -203,40 +203,15 @@ export async function rememberAutoFacts(
       }
       facts.push(f);
     }
-    const { data, error } = await db.from("saeed_ai_memories").select("id,fact")
-      .eq("telegram_user_id", id).limit(MAX_MEMORIES);
-    if (error) return [];
-    const rows = (data || []) as { id: number; fact: string }[];
-    const existing = new Set(rows.map((x) => String(x.fact)));
-    const stale = rows.filter((row) => {
-      const rowKey = factKey(String(row.fact));
-      return rowKey !== null && facts.some((f) => factKey(f) === rowKey && f !== String(row.fact));
+    // One transaction in PostgreSQL: read, replace stale slots, insert new
+    // facts. Errors roll everything back, and concurrent corrections serialize.
+    const { data, error } = await db.rpc("saeed_ai_memory_correct", {
+      p_user_id: id,
+      p_facts: facts,
+      p_limit: MAX_MEMORIES,
     });
-    const kept = rows.length - stale.length;
-    const room = Math.max(0, MAX_MEMORIES - kept);
-    const fresh = facts.filter((f) => !existing.has(f)).slice(0, room);
-    // Save the new value before removing the old one: if the save fails the
-    // previous fact must stay untouched (no lost fact, no half-applied edit).
-    if (fresh.length) {
-      const { error: saveError } = await db.from("saeed_ai_memories")
-        .upsert(fresh.map((fact) => ({ telegram_user_id: id, fact, source_kind: "auto", source_ref: "chat" })), { onConflict: "telegram_user_id,fact", ignoreDuplicates: true });
-      if (saveError) return [];
-    }
-    if (stale.length) {
-      const { error: deleteError } = await db.from("saeed_ai_memories").delete()
-        .eq("telegram_user_id", id).in("id", stale.map((x) => x.id));
-      if (deleteError) {
-        // Roll back the new rows so the old value stays the only fact for this slot.
-        if (fresh.length) {
-          const { error: rollbackError } = await db.from("saeed_ai_memories").delete()
-            .eq("telegram_user_id", id).eq("source_kind", "auto").in("fact", fresh);
-          if (rollbackError) console.error("MEMORY_ROLLBACK", rollbackError.code);
-        }
-        return [];
-      }
-    }
-    if (!fresh.length) return [];
-    return fresh;
+    if (error) return [];
+    return Array.isArray(data) ? data.map((x: unknown) => String(x)) : [];
   } catch {
     return [];
   }

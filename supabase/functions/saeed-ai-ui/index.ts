@@ -68,39 +68,46 @@ const inlineAbort = new Map<number, AbortController>();
 const INLINE_DEBOUNCE_MS = 500;
 const INLINE_TIMEOUT_MS = 8000;
 const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-/** Update ids whose inline model usage was already recorded (webhook retries must not double count). */
-const inlineRecorded = new Set<number>();
+/** Claim the update id in the metrics table before any paid inline model call. */
+async function claimInlineUpdate(updateId: number, uid: number, provider: string, model: string) {
+  try {
+    const { data, error } = await db.rpc("saeed_ai_inline_claim", {
+      p_update_id: updateId,
+      p_user_id: uid,
+      p_provider: provider,
+      p_model: model,
+    });
+    if (error) {
+      console.error("INLINE_CLAIM", error.code);
+      return false;
+    }
+    return data === true;
+  } catch (e) {
+    console.error("INLINE_CLAIM", e instanceof Error ? e.message.slice(0, 40) : "ERR");
+    return false;
+  }
+}
 
-async function recordInlineUsage(
+async function finishInlineUsage(
   updateId: number,
   uid: number,
   provider: string,
   model: string,
+  status: "success" | "failed",
   usage: { input?: number | null; output?: number | null } = {},
+  errorCode: string | null = null,
 ) {
-  if (inlineRecorded.has(updateId)) return;
-  inlineRecorded.add(updateId);
-  if (inlineRecorded.size > 500) {
-    const oldest = inlineRecorded.values().next().value;
-    if (oldest !== undefined) inlineRecorded.delete(oldest);
-  }
   try {
-    // Same table and conflict key as chat: one row per Telegram update, so a
-    // repeated delivery updates the same row instead of adding more usage.
-    const { error } = await db.from("saeed_ai_metrics").upsert(
-      {
-        telegram_update_id: updateId,
-        telegram_user_id: uid,
-        provider,
-        model,
-        status: "success",
-        input_tokens: usage.input ?? null,
-        output_tokens: usage.output ?? null,
-        error_code: null,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "telegram_update_id" },
-    );
+    const { error } = await db.rpc("saeed_ai_inline_finish", {
+      p_update_id: updateId,
+      p_user_id: uid,
+      p_provider: provider,
+      p_model: model,
+      p_status: status,
+      p_input_tokens: usage.input ?? null,
+      p_output_tokens: usage.output ?? null,
+      p_error_code: errorCode,
+    });
     if (error) console.error("METRICS", error.code);
   } catch (e) {
     console.error("METRICS", e instanceof Error ? e.message.slice(0, 40) : "ERR");
@@ -142,36 +149,65 @@ async function answerInline(iq: NonNullable<TgUpdate["inline_query"]>, updateId:
       await replyWith([inlineErrorResult(guard.unavailable ? usageUnavailableMessage() : usageLimitMessage(guard))]);
       return;
     }
+    // Persist the update id before the paid model call. A webhook retry on
+    // another instance then fails this claim and never calls the model again.
+    const claimed = await claimInlineUpdate(
+      updateId,
+      uid,
+      ai.config.provider,
+      ai.config[ai.config.provider],
+    );
+    if (!claimed) {
+      await replyWith([inlineErrorResult("❌ این درخواست قبلاً پردازش شده؛ دوباره بفرست.")]).catch(() => {});
+      return;
+    }
     const controller = new AbortController();
     inlineAbort.set(uid, controller);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const result = await Promise.race([
-        generateChat(
-          ai.config,
-          ai.keys,
-          [{ role: "user", parts: [{ text: inlinePrompt(parsed.mode, parsed.text) }] }],
-          INLINE_SYSTEM,
-          { search: false, timeoutMs: INLINE_TIMEOUT_MS, signal: controller.signal },
-        ),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            controller.abort();
-            reject(Error("INLINE_TIMEOUT"));
-          }, INLINE_TIMEOUT_MS);
-        }),
-      ]);
+      let result;
+      try {
+        result = await Promise.race([
+          generateChat(
+            ai.config,
+            ai.keys,
+            [{ role: "user", parts: [{ text: inlinePrompt(parsed.mode, parsed.text) }] }],
+            INLINE_SYSTEM,
+            { search: false, timeoutMs: INLINE_TIMEOUT_MS, signal: controller.signal },
+          ),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+              controller.abort();
+              reject(Error("INLINE_TIMEOUT"));
+            }, INLINE_TIMEOUT_MS);
+          }),
+        ]);
+      } catch (modelError) {
+        await finishInlineUsage(
+          updateId,
+          uid,
+          ai.config.provider,
+          ai.config[ai.config.provider],
+          "failed",
+          {},
+          modelError instanceof Error ? modelError.message.slice(0, 35) : "ERR",
+        );
+        throw modelError;
+      }
+      // Record the model's reported usage immediately, before delivery or a
+      // newer query can skip the answer. Telegram failures do not lose usage.
+      const usedProvider = result.provider || ai.config.provider;
+      const usedModel = result.model || ai.config[ai.config.provider];
+      await finishInlineUsage(updateId, uid, usedProvider, usedModel, "success", result.usage);
       if (!current()) return;
       const answer = stripMarkdown(cleanAnswer(result.text || "", parsed.text)).trim();
       if (!answer) throw Error("EMPTY");
       await replyWith([inlineResult(parsed.mode, answer, iq.id)], 300);
-      await recordInlineUsage(
-        updateId,
-        uid,
-        result.provider || ai.config.provider,
-        result.model || ai.config[ai.config.provider],
-        result.usage,
-      );
+    } catch (e) {
+      console.error("INLINE", e instanceof Error ? e.message.slice(0, 60) : "ERR");
+      // A superseded query must not post an old answer or error on top of the new one.
+      if (!current()) return;
+      await replyWith([inlineErrorResult("❌ الان نتونستم جواب بدم؛ چند لحظه بعد دوباره امتحان کن.")]).catch(() => {});
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       if (inlineAbort.get(uid) === controller) inlineAbort.delete(uid);

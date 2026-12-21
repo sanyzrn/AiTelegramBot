@@ -37,6 +37,7 @@ export const state = {
   model: null,
   pending: [],
   handler: null,
+  telegramFail: null,
 };
 
 export function resetGateway(opts = {}) {
@@ -50,6 +51,7 @@ export function resetGateway(opts = {}) {
   state.generateCalls = [];
   state.pending = [];
   state.model = opts.model || null;
+  state.telegramFail = opts.telegramFail || null;
 }
 
 // Dynamic wrapper so a test can swap state.db (for example with a failing DB).
@@ -69,6 +71,7 @@ export const out = (x, status = 200) =>
 
 export const tg = async (method, payload) => {
   state.telegram.push({ method, payload });
+  if (state.telegramFail && state.telegramFail(method, payload)) throw Error('TG_FAIL');
   return { message_id: 1 };
 };
 export const access = async () => state.accessVerdict;
@@ -111,9 +114,13 @@ export const generateChat = async (cfg, keys, contents, system, opts) => {
   return { text: 'پاسخ آزمایشی', usage: {}, model: 'mock', provider: cfg.provider, sources: 0 };
 };
 
-export async function installGateway() {
+let instanceSeq = 0;
+export async function installGateway({ fresh = false } = {}) {
   globalThis.Deno = { env: { get: () => '' }, serve: (handler) => { state.handler = handler; } };
   globalThis.EdgeRuntime = { waitUntil: (p) => { state.pending.push(Promise.resolve(p)); } };
-  await import('../../supabase/functions/saeed-ai-ui/index.ts');
+  const spec = fresh
+    ? `../../supabase/functions/saeed-ai-ui/index.ts?instance=${++instanceSeq}`
+    : '../../supabase/functions/saeed-ai-ui/index.ts';
+  await import(spec);
   return state.handler;
 }

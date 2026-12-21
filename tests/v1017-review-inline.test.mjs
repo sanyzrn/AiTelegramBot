@@ -7,7 +7,7 @@ import { INLINE_SYSTEM } from '../supabase/functions/_shared/inline-mode.ts';
 const handler = await installGateway();
 let updateId = 1000;
 
-function postInline({ uid, id, query, update }) {
+function postInline({ uid, id, query, update, target = handler }) {
   const req = new Request('https://example.test/functions/v1/saeed-ai-ui', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': 'secret' },
@@ -16,7 +16,7 @@ function postInline({ uid, id, query, update }) {
       inline_query: { id, from: { id: uid }, query, offset: '' },
     }),
   });
-  return handler(req);
+  return target(req);
 }
 
 const answers = () => state.telegram.filter((x) => x.method === 'answerInlineQuery');
@@ -197,6 +197,78 @@ test('inline records real token usage like chat and never double counts a repeat
   await postInline({ uid: 112, id: 'q-after-usage', query: 'خلاصه یک متن تستی' });
   await Promise.all(state.pending);
   assert.equal(state.generateCalls.length, 0, 'usage recorded by inline is visible to the daily cap');
+});
+
+test('inline keeps recorded model usage when Telegram delivery fails', async () => {
+  resetGateway({
+    telegramFail: (method) => method === 'answerInlineQuery',
+    model: () => Promise.resolve({
+      text: 'پاسخ مصرفی', usage: { input: 120, output: 30 }, model: 'mock-model', provider: 'gemini', sources: 0,
+    }),
+  });
+  const update = ++updateId;
+  await postInline({ uid: 121, id: 'q-send-fail', query: 'خلاصه یک متن تستی', update });
+  await Promise.all(state.pending);
+  const rows = state.db.rows('saeed_ai_metrics');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].telegram_update_id, update);
+  assert.equal(rows[0].status, 'success', 'usage is stored even when the answer could not be sent');
+  assert.equal(rows[0].input_tokens, 120);
+  assert.equal(rows[0].output_tokens, 30);
+});
+
+test('inline keeps recorded model usage when a newer query supersedes the answer', async () => {
+  let releaseOld;
+  resetGateway({
+    model: (_contents, _system, _opts) => {
+      if (state.generateCalls.length === 1) {
+        return new Promise((resolve) => {
+          releaseOld = () => resolve({
+            text: 'جواب قدیمی', usage: { input: 70, output: 20 }, model: 'mock-model', provider: 'gemini', sources: 0,
+          });
+        });
+      }
+      return Promise.resolve({
+        text: 'جواب جدید', usage: { input: 10, output: 5 }, model: 'mock-model', provider: 'gemini', sources: 0,
+      });
+    },
+  });
+  const oldUpdate = ++updateId;
+  await postInline({ uid: 122, id: 'q-old-usage', query: 'خلاصه متن قدیمی', update: oldUpdate });
+  await until(() => state.generateCalls.length === 1);
+  await postInline({ uid: 122, id: 'q-new-usage', query: 'ترجمه Hello world' });
+  releaseOld();
+  await until(() => state.db.rows('saeed_ai_metrics')
+    .some((r) => r.telegram_update_id === oldUpdate && r.status === 'success'), 4000);
+  const oldRow = state.db.rows('saeed_ai_metrics').find((r) => r.telegram_update_id === oldUpdate);
+  assert.equal(oldRow.input_tokens, 70);
+  assert.equal(oldRow.output_tokens, 20);
+  await until(() => answers().some((a) => a.payload.inline_query_id === 'q-new-usage'), 4000);
+  assert.equal(answers().some((a) => a.payload.inline_query_id === 'q-old-usage'), false,
+    'the stale answer is not posted');
+});
+
+test('a repeated inline update on another service instance never calls the model twice', async () => {
+  const update = ++updateId;
+  resetGateway({
+    model: () => {
+      const row = state.db.rows('saeed_ai_metrics').find((r) => r.telegram_update_id === update);
+      assert.equal(row?.status, 'running', 'update id is persisted before the model call');
+      return Promise.resolve({
+        text: 'پاسخ آزمایشی', usage: {}, model: 'mock', provider: 'gemini', sources: 0,
+      });
+    },
+  });
+  const otherInstance = await installGateway({ fresh: true });
+  await postInline({ uid: 123, id: 'q-two-instances', query: 'خلاصه یک متن تستی', update });
+  await Promise.all(state.pending);
+  assert.equal(state.generateCalls.length, 1);
+  state.pending = [];
+  // A fresh module instance has an empty in-memory map; only the persistent claim stops the retry.
+  await postInline({ uid: 123, id: 'q-two-instances', query: 'خلاصه یک متن تستی', update, target: otherInstance });
+  await Promise.all(state.pending);
+  assert.equal(state.generateCalls.length, 1, 'duplicate update on another instance does not call the model');
+  assert.equal(state.db.rows('saeed_ai_metrics').length, 1);
 });
 
 test('a normal chat message through the same webhook never enters the inline path', async () => {
