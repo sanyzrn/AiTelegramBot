@@ -212,18 +212,30 @@ export async function rememberAutoFacts(
       const rowKey = factKey(String(row.fact));
       return rowKey !== null && facts.some((f) => factKey(f) === rowKey && f !== String(row.fact));
     });
+    const kept = rows.length - stale.length;
+    const room = Math.max(0, MAX_MEMORIES - kept);
+    const fresh = facts.filter((f) => !existing.has(f)).slice(0, room);
+    // Save the new value before removing the old one: if the save fails the
+    // previous fact must stay untouched (no lost fact, no half-applied edit).
+    if (fresh.length) {
+      const { error: saveError } = await db.from("saeed_ai_memories")
+        .upsert(fresh.map((fact) => ({ telegram_user_id: id, fact, source_kind: "auto", source_ref: "chat" })), { onConflict: "telegram_user_id,fact", ignoreDuplicates: true });
+      if (saveError) return [];
+    }
     if (stale.length) {
       const { error: deleteError } = await db.from("saeed_ai_memories").delete()
         .eq("telegram_user_id", id).in("id", stale.map((x) => x.id));
-      if (deleteError) return [];
-      for (const row of stale) existing.delete(String(row.fact));
+      if (deleteError) {
+        // Roll back the new rows so the old value stays the only fact for this slot.
+        if (fresh.length) {
+          const { error: rollbackError } = await db.from("saeed_ai_memories").delete()
+            .eq("telegram_user_id", id).eq("source_kind", "auto").in("fact", fresh);
+          if (rollbackError) console.error("MEMORY_ROLLBACK", rollbackError.code);
+        }
+        return [];
+      }
     }
-    const room = Math.max(0, MAX_MEMORIES - existing.size);
-    const fresh = facts.filter((f) => !existing.has(f)).slice(0, room);
     if (!fresh.length) return [];
-    const { error: saveError } = await db.from("saeed_ai_memories")
-      .upsert(fresh.map((fact) => ({ telegram_user_id: id, fact, source_kind: "auto", source_ref: "chat" })), { onConflict: "telegram_user_id,fact", ignoreDuplicates: true });
-    if (saveError) return [];
     return fresh;
   } catch {
     return [];

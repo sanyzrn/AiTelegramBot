@@ -62,6 +62,48 @@ test('correcting an old fact replaces it instead of creating a contradiction', a
   assert.deepEqual(seeded.rows('saeed_ai_memories').map((r) => r.fact), ['اسم دخترش زهرا است']);
 });
 
+test('a failed memory correction keeps the previous fact', async () => {
+  const base = fakeDb({
+    saeed_ai_memories: [{ id: 1, telegram_user_id: 3, fact: 'اهل تبریز است', source_kind: 'auto' }],
+  });
+  // The upsert of the new value fails: nothing may be deleted and the old fact stays.
+  const failingSave = {
+    from: (table) => {
+      const q = base.from(table);
+      if (table !== 'saeed_ai_memories') return q;
+      const upsert = q.upsert.bind(q);
+      q.upsert = (...args) => (args[0]?.[0]?.fact === 'اهل تهرون است' ? { error: { code: 'WRITE_FAILED' } } : upsert(...args));
+      return q;
+    },
+  };
+  assert.deepEqual(await rememberAutoFacts(failingSave, 3, 'من اهل تهرونم'), []);
+  assert.deepEqual(base.rows('saeed_ai_memories').map((r) => r.fact), ['اهل تبریز است']);
+
+  // If deleting the old row fails, the new row is rolled back so no contradiction remains.
+  const base2 = fakeDb({
+    saeed_ai_memories: [{ id: 1, telegram_user_id: 4, fact: 'اهل تبریز است', source_kind: 'auto' }],
+  });
+  const failingDelete = {
+    from: (table) => {
+      const q = base2.from(table);
+      if (table !== 'saeed_ai_memories') return q;
+      const del = q.delete.bind(q);
+      q.delete = () => {
+        const real = del();
+        const chain = {
+          eq: (...args) => { real.eq(...args); return chain; },
+          // Old-row removal by id fails; rollback removal by fact succeeds.
+          in: (k, v) => (k === 'id' ? { error: { code: 'DELETE_FAILED' } } : real.in(k, v)),
+        };
+        return chain;
+      };
+      return q;
+    },
+  };
+  assert.deepEqual(await rememberAutoFacts(failingDelete, 4, 'من اهل تهرونم'), []);
+  assert.deepEqual(base2.rows('saeed_ai_memories').map((r) => r.fact), ['اهل تبریز است']);
+});
+
 /* --------------------------- finance review --------------------------- */
 
 test('bank parser handles debit/credit, rial/toman and Persian digits without touching normal expenses', () => {
@@ -176,6 +218,13 @@ test('natural reminders: first run, explicit time required, half-hour and exact 
     'هر روز ساعت ۲۵',
     'هر پنجشنبه ساعت ۹:۳۰ و نیم جلسه',
   ]) assert.equal(parseNaturalReminder(text, now, tz), null, text);
+
+  // «هر روز ۹:۳۰ شب» without the word «ساعت» is 21:30, not 09:30.
+  const night = parseNaturalReminder('هر روز ۹:۳۰ شب قرص', now, tz);
+  assert.equal(night?.when.toISOString(), '2026-12-21T18:00:00.000Z', '21:30 Tehran today');
+  assert.equal(night?.note, 'قرص');
+  assert.equal(parseNaturalReminder('هر روز ۹:۳۰ صبح قرص', now, tz)?.when.toISOString(), '2026-12-22T06:00:00.000Z', '09:30 Tehran');
+  assert.equal(parseNaturalReminder('هر روز ۹:۳۰ قرص', now, tz)?.when.toISOString(), '2026-12-22T06:00:00.000Z', '24h 09:30');
 
   // «و نیم» must be 30 minutes, not ignored.
   const half = parseNaturalReminder('هر پنجشنبه ساعت ۹ و نیم جلسه', now, tz);

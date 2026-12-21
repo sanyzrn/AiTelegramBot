@@ -68,10 +68,50 @@ const inlineAbort = new Map<number, AbortController>();
 const INLINE_DEBOUNCE_MS = 500;
 const INLINE_TIMEOUT_MS = 8000;
 const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Update ids whose inline model usage was already recorded (webhook retries must not double count). */
+const inlineRecorded = new Set<number>();
 
-async function answerInline(iq: NonNullable<TgUpdate["inline_query"]>) {
+async function recordInlineUsage(
+  updateId: number,
+  uid: number,
+  provider: string,
+  model: string,
+  usage: { input?: number | null; output?: number | null } = {},
+) {
+  if (inlineRecorded.has(updateId)) return;
+  inlineRecorded.add(updateId);
+  if (inlineRecorded.size > 500) {
+    const oldest = inlineRecorded.values().next().value;
+    if (oldest !== undefined) inlineRecorded.delete(oldest);
+  }
+  try {
+    // Same table and conflict key as chat: one row per Telegram update, so a
+    // repeated delivery updates the same row instead of adding more usage.
+    const { error } = await db.from("saeed_ai_metrics").upsert(
+      {
+        telegram_update_id: updateId,
+        telegram_user_id: uid,
+        provider,
+        model,
+        status: "success",
+        input_tokens: usage.input ?? null,
+        output_tokens: usage.output ?? null,
+        error_code: null,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "telegram_update_id" },
+    );
+    if (error) console.error("METRICS", error.code);
+  } catch (e) {
+    console.error("METRICS", e instanceof Error ? e.message.slice(0, 40) : "ERR");
+  }
+}
+
+async function answerInline(iq: NonNullable<TgUpdate["inline_query"]>, updateId: number) {
   const uid = iq.from?.id;
   if (!uid) return;
+  // A re-delivered update for the same query must not start a second paid request.
+  if (inlineLatest.get(uid) === iq.id) return;
   inlineLatest.set(uid, iq.id);
   // A newer keystroke cancels the older query's in-flight request, not only its answer.
   inlineAbort.get(uid)?.abort();
@@ -125,6 +165,13 @@ async function answerInline(iq: NonNullable<TgUpdate["inline_query"]>) {
       const answer = stripMarkdown(cleanAnswer(result.text || "", parsed.text)).trim();
       if (!answer) throw Error("EMPTY");
       await replyWith([inlineResult(parsed.mode, answer, iq.id)], 300);
+      await recordInlineUsage(
+        updateId,
+        uid,
+        result.provider || ai.config.provider,
+        result.model || ai.config[ai.config.provider],
+        result.usage,
+      );
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       if (inlineAbort.get(uid) === controller) inlineAbort.delete(uid);
@@ -480,7 +527,7 @@ Deno.serve(async (req) => {
       );
       return out({ ok: true, ignored: true });
     }
-    EdgeRuntime.waitUntil(answerInline(iq).catch((e) => console.error("INLINE", String(e).slice(0, 60))));
+    EdgeRuntime.waitUntil(answerInline(iq, update.update_id).catch((e) => console.error("INLINE", String(e).slice(0, 60))));
     return out({ ok: true });
   }
   const c = update.callback_query,

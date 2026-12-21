@@ -7,12 +7,12 @@ import { INLINE_SYSTEM } from '../supabase/functions/_shared/inline-mode.ts';
 const handler = await installGateway();
 let updateId = 1000;
 
-function postInline({ uid, id, query }) {
+function postInline({ uid, id, query, update }) {
   const req = new Request('https://example.test/functions/v1/saeed-ai-ui', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': 'secret' },
     body: JSON.stringify({
-      update_id: ++updateId,
+      update_id: update ?? ++updateId,
       inline_query: { id, from: { id: uid }, query, offset: '' },
     }),
   });
@@ -161,6 +161,42 @@ test('inline timeout aborts the model request and returns a short error result',
   } finally {
     mock.timers.reset();
   }
+});
+
+test('inline records real token usage like chat and never double counts a repeated update', async () => {
+  resetGateway({
+    model: () => Promise.resolve({
+      text: 'پاسخ مصرفی', usage: { input: 120, output: 30 }, model: 'mock-model', provider: 'gemini', sources: 0,
+    }),
+  });
+  const update = ++updateId;
+  await postInline({ uid: 111, id: 'q-usage', query: 'خلاصه یک متن تستی', update });
+  await Promise.all(state.pending);
+  const rows = state.db.rows('saeed_ai_metrics');
+  assert.equal(rows.length, 1, 'one usage row for the inline request');
+  assert.equal(rows[0].telegram_update_id, update);
+  assert.equal(rows[0].telegram_user_id, 111);
+  assert.equal(rows[0].status, 'success');
+  assert.equal(rows[0].input_tokens, 120);
+  assert.equal(rows[0].output_tokens, 30);
+  assert.equal(rows[0].model, 'mock-model');
+  assert.equal(rows[0].provider, 'gemini');
+
+  // Telegram re-delivers the same update: no second model call and no second row.
+  await postInline({ uid: 111, id: 'q-usage', query: 'خلاصه یک متن تستی', update });
+  await Promise.all(state.pending);
+  assert.equal(state.generateCalls.length, 1, 'duplicate update does not call the model again');
+  assert.equal(state.db.rows('saeed_ai_metrics').length, 1, 'duplicate update is not recorded twice');
+
+  // The recorded row counts toward the same daily cap that chat checks.
+  resetGateway({
+    db: fakeDb({
+      saeed_ai_metrics: [{ telegram_update_id: 9001, telegram_user_id: 112, provider: 'gemini', model: 'mock', input_tokens: 600000, output_tokens: 0, status: 'success', created_at: new Date().toISOString() }],
+    }),
+  });
+  await postInline({ uid: 112, id: 'q-after-usage', query: 'خلاصه یک متن تستی' });
+  await Promise.all(state.pending);
+  assert.equal(state.generateCalls.length, 0, 'usage recorded by inline is visible to the daily cap');
 });
 
 test('a normal chat message through the same webhook never enters the inline path', async () => {
