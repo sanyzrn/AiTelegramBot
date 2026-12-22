@@ -30,7 +30,7 @@ const PERIOD = "(صبح|بامداد|ظهر|بعد\\s*از\\s*ظهر|عصر|شب
 const WORD_TIME_RE = new RegExp(`(?:^|\\s)ساعت\\s*([0-9]{1,2})(?:[:.]([0-9]{2}))?(\\s*و\\s*نیم)?\\s*${PERIOD}?`, "u");
 /** A bare clock time is explicit only with a day part («۸ صبح») or a colon («۸:۳۰»). */
 const BARE_TIME_RE = new RegExp(`(?:^|\\s)([0-9]{1,2})(?:[:.]([0-9]{2}))?(\\s*و\\s*نیم)?\\s*${PERIOD}`, "u");
-const COLON_TIME_RE = /(?:^|\s)([0-9]{1,2})[:.]([0-9]{2})(?=\s|$|[،,؛])/u;
+const COLON_TIME_RE = new RegExp(`(?:^|\\s)([0-9]{1,2})[:.]([0-9]{2})(\\s*و\\s*نیم)?\\s*${PERIOD}?(?=\\s|$|[،,؛])`, "u");
 
 type TimeHit = { hour: number; minute: number; period?: string; half: boolean; start: number; end: number };
 
@@ -49,7 +49,10 @@ function findTime(text: string): TimeHit | null {
   if (m) {
     const raw = m[0];
     const start = m.index + raw.length - raw.trimStart().length;
-    return { hour: Number(m[1]), minute: Number(m[2]), half: false, start, end: m.index + raw.length };
+    return {
+      hour: Number(m[1]), minute: Number(m[2]),
+      period: m[4] || undefined, half: !!m[3], start, end: m.index + raw.length,
+    };
   }
   m = BARE_TIME_RE.exec(text);
   if (m) {

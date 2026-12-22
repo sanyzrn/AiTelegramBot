@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { extractAutoFacts, rememberAutoFacts } from '../supabase/functions/_shared/auto-memory.ts';
 import { parseBankMessage, isBankMessage, renderMonthly, buildMonthly } from '../supabase/functions/_shared/finance-assistant.ts';
 import { parseNaturalReminder } from '../supabase/functions/_shared/natural-reminder.ts';
@@ -60,6 +61,57 @@ test('correcting an old fact replaces it instead of creating a contradiction', a
   });
   await rememberAutoFacts(seeded, 2, 'اسم دخترم زهرا هست');
   assert.deepEqual(seeded.rows('saeed_ai_memories').map((r) => r.fact), ['اسم دخترش زهرا است']);
+});
+
+test('a failed memory transaction keeps the previous fact', async () => {
+  const base = fakeDb({
+    saeed_ai_memories: [{ id: 1, telegram_user_id: 3, fact: 'اهل تبریز است', source_kind: 'auto' }],
+  });
+  // The single correction RPC fails: no partial write may exist and the old fact stays.
+  const failingTx = {
+    ...base,
+    rpc: async (name, args) => (name === 'saeed_ai_memory_correct'
+      ? { data: null, error: { code: 'TX_FAILED' } }
+      : base.rpc(name, args)),
+  };
+  assert.deepEqual(await rememberAutoFacts(failingTx, 3, 'من اهل تهرونم'), []);
+  assert.deepEqual(base.rows('saeed_ai_memories').map((r) => r.fact), ['اهل تبریز است']);
+
+  // The RPC itself rolls back a failed delete/insert; the previous value is the only slot value.
+  const throwingTx = {
+    ...base,
+    rpc: async (name, args) => (name === 'saeed_ai_memory_correct'
+      ? { data: null, error: { code: 'ROLLBACK' } }
+      : base.rpc(name, args)),
+  };
+  assert.deepEqual(await rememberAutoFacts(throwingTx, 3, 'من اهل شیرازم'), []);
+  assert.deepEqual(base.rows('saeed_ai_memories').map((r) => r.fact), ['اهل تبریز است']);
+});
+
+test('memory correction uses one transactional RPC, not separate save/delete/rollback writes', () => {
+  const source = readFileSync(new URL('../supabase/functions/_shared/auto-memory.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /\.from\("saeed_ai_memories"\)\s*\.(?:upsert|delete|insert)/);
+  assert.match(source, /db\.rpc\("saeed_ai_memory_correct"/);
+});
+
+test('two simultaneous corrections for one field leave only one value', async () => {
+  const db = fakeDb({
+    saeed_ai_memories: [
+      { id: 1, telegram_user_id: 5, fact: 'اهل تبریز است', source_kind: 'auto' },
+      { id: 2, telegram_user_id: 5, fact: 'فوتبال را دوست دارد', source_kind: 'auto' },
+    ],
+  });
+  await Promise.all([
+    rememberAutoFacts(db, 5, 'من اهل شیرازم'),
+    rememberAutoFacts(db, 5, 'من اهل مشهدم'),
+  ]);
+  const facts = db.rows('saeed_ai_memories')
+    .filter((r) => r.telegram_user_id === 5).map((r) => r.fact);
+  const originFacts = facts.filter((f) => f.startsWith('اهل '));
+  assert.equal(originFacts.length, 1, 'only one value remains for the corrected slot');
+  assert.ok(originFacts[0] === 'اهل شیراز است' || originFacts[0] === 'اهل مشهد است', originFacts[0]);
+  assert.ok(!facts.includes('اهل تبریز است'), 'the old value is gone');
+  assert.ok(facts.includes('فوتبال را دوست دارد'), 'unrelated facts stay');
 });
 
 /* --------------------------- finance review --------------------------- */
@@ -176,6 +228,13 @@ test('natural reminders: first run, explicit time required, half-hour and exact 
     'هر روز ساعت ۲۵',
     'هر پنجشنبه ساعت ۹:۳۰ و نیم جلسه',
   ]) assert.equal(parseNaturalReminder(text, now, tz), null, text);
+
+  // «هر روز ۹:۳۰ شب» without the word «ساعت» is 21:30, not 09:30.
+  const night = parseNaturalReminder('هر روز ۹:۳۰ شب قرص', now, tz);
+  assert.equal(night?.when.toISOString(), '2026-12-21T18:00:00.000Z', '21:30 Tehran today');
+  assert.equal(night?.note, 'قرص');
+  assert.equal(parseNaturalReminder('هر روز ۹:۳۰ صبح قرص', now, tz)?.when.toISOString(), '2026-12-22T06:00:00.000Z', '09:30 Tehran');
+  assert.equal(parseNaturalReminder('هر روز ۹:۳۰ قرص', now, tz)?.when.toISOString(), '2026-12-22T06:00:00.000Z', '24h 09:30');
 
   // «و نیم» must be 30 minutes, not ignored.
   const half = parseNaturalReminder('هر پنجشنبه ساعت ۹ و نیم جلسه', now, tz);

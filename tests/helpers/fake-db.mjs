@@ -185,9 +185,79 @@ export function fakeDb(seed = {}, { rpc = {} } = {}) {
       return { data: { status: 'undone', items: draft.items, deleted }, error: null };
     },
   };
+  const memorySlot = (fact) => {
+    const text = String(fact || '').trim();
+    const name = /^اسم\s+(\S+)\s/u.exec(text);
+    if (name) return 'اسم ' + name[1];
+    if (/^شغلش\s/u.test(text)) return 'شغل';
+    if (/^سنش\s/u.test(text)) return 'سن';
+    if (/^اهل\s/u.test(text)) return 'اهل';
+    return null;
+  };
+  /** Mirrors the transactional memory and persistent inline-claim RPCs. */
+  const atomicRpc = {
+    saeed_ai_memory_correct: (args) => {
+      const uid = Number(args.p_user_id);
+      const limit = Number(args.p_limit ?? 30);
+      const incoming = [];
+      for (const raw of Array.isArray(args.p_facts) ? args.p_facts : []) {
+        if (typeof raw !== 'string') continue;
+        const fact = raw.trim();
+        if (fact.length < 3 || fact.length > 300 || incoming.includes(fact)) continue;
+        incoming.push(fact);
+      }
+      if (!incoming.length) return { data: [], error: null };
+      const list = rows('saeed_ai_memories');
+      const existing = list.filter((r) => r.telegram_user_id === uid);
+      const incomingSlots = new Set(incoming.map(memorySlot).filter(Boolean));
+      const stale = existing.filter((r) => {
+        const slot = memorySlot(r.fact);
+        return slot !== null && incomingSlots.has(slot) && !incoming.includes(r.fact);
+      });
+      const existingFacts = existing.map((r) => r.fact);
+      const room = Math.max(0, limit - (existing.length - stale.length));
+      const fresh = incoming.filter((f) => !existingFacts.includes(f)).slice(0, room);
+      if (stale.length) {
+        const staleIds = new Set(stale.map((r) => r.id ?? r.fact));
+        tables.set('saeed_ai_memories', list.filter((r) => !staleIds.has(r.id ?? r.fact)));
+      }
+      for (const fact of fresh) {
+        pushRow('saeed_ai_memories', {
+          telegram_user_id: uid, fact, source_kind: 'auto', source_ref: 'chat',
+          updated_at: new Date().toISOString(),
+        });
+      }
+      return { data: fresh, error: null };
+    },
+    saeed_ai_inline_claim: (args) => {
+      const updateId = Number(args.p_update_id), uid = Number(args.p_user_id);
+      if (rows('saeed_ai_metrics').some((r) => Number(r.telegram_update_id) === updateId)) {
+        return { data: false, error: null };
+      }
+      pushRow('saeed_ai_metrics', {
+        telegram_update_id: updateId, telegram_user_id: uid,
+        provider: args.p_provider, model: args.p_model, status: 'running',
+        input_tokens: null, output_tokens: null, error_code: null,
+        updated_at: new Date().toISOString(),
+      });
+      return { data: true, error: null };
+    },
+    saeed_ai_inline_finish: (args) => {
+      const updateId = Number(args.p_update_id), uid = Number(args.p_user_id);
+      const row = rows('saeed_ai_metrics')
+        .find((r) => Number(r.telegram_update_id) === updateId && Number(r.telegram_user_id) === uid);
+      if (!row) return { data: false, error: null };
+      Object.assign(row, {
+        provider: args.p_provider, model: args.p_model, status: args.p_status,
+        input_tokens: args.p_input_tokens ?? null, output_tokens: args.p_output_tokens ?? null,
+        error_code: args.p_error_code ?? null, updated_at: new Date().toISOString(),
+      });
+      return { data: true, error: null };
+    },
+  };
   return {
     from: (t) => new Query(t),
-    rpc: async (name, args) => (rpc[name] ? rpc[name](args, { rows }) : inboxRpc[name] ? inboxRpc[name](args) : { data: null, error: { code: 'NO_RPC' } }),
+    rpc: async (name, args) => (rpc[name] ? rpc[name](args, { rows }) : atomicRpc[name] ? atomicRpc[name](args) : inboxRpc[name] ? inboxRpc[name](args) : { data: null, error: { code: 'NO_RPC' } }),
     rows,
     log,
   };
