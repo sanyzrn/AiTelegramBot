@@ -139,6 +139,53 @@ test('fast typing answers only the newest inline query and cancels the older pai
   assert.equal(answers()[0].payload.results[0].input_message_content.message_text, 'جواب تازه');
 });
 
+test('inline skips a superseded query whose persistent claim completes late', async () => {
+  const oldUpdate = ++updateId;
+  const newUpdate = ++updateId;
+  const database = fakeDb();
+  const originalRpc = database.rpc;
+  let claimWaiting = false;
+  let releaseClaim;
+  const claimGate = new Promise((resolve) => { releaseClaim = resolve; });
+  database.rpc = async (name, args) => {
+    const result = await originalRpc(name, args);
+    if (name === 'saeed_ai_inline_claim' && args.p_update_id === oldUpdate) {
+      claimWaiting = true;
+      await claimGate;
+    }
+    return result;
+  };
+  resetGateway({
+    db: database,
+    model: () => Promise.resolve({
+      text: 'پاسخ جدید', usage: { input: 20, output: 10 }, model: 'mock-model', provider: 'gemini', sources: 0,
+    }),
+  });
+  try {
+    await postInline({ uid: 124, id: 'q-delayed-claim', query: 'خلاصه متن قدیمی', update: oldUpdate });
+    await until(() => claimWaiting);
+    assert.equal(state.generateCalls.length, 0);
+    await postInline({ uid: 124, id: 'q-latest-claim', query: 'ترجمه Hello world', update: newUpdate });
+    await until(() => state.generateCalls.length === 1);
+  } finally {
+    releaseClaim();
+    await Promise.all(state.pending);
+  }
+  assert.equal(state.generateCalls.length, 1, 'no paid model call for the stale query');
+  assert.equal(answers().length, 1);
+  assert.equal(answers()[0].payload.inline_query_id, 'q-latest-claim');
+  const rows = database.rows('saeed_ai_metrics');
+  const oldRow = rows.find((r) => r.telegram_update_id === oldUpdate);
+  const newRow = rows.find((r) => r.telegram_update_id === newUpdate);
+  assert.equal(oldRow?.status, 'failed');
+  assert.equal(oldRow?.error_code, 'INLINE_SUPERSEDED');
+  assert.equal(oldRow?.input_tokens, null);
+  assert.equal(oldRow?.output_tokens, null);
+  assert.equal(newRow?.status, 'success');
+  assert.equal(newRow?.input_tokens, 20);
+  assert.equal(newRow?.output_tokens, 10);
+});
+
 test('inline timeout aborts the model request and returns a short error result', async () => {
   resetGateway({
     model: (_contents, _system, opts) => new Promise((_resolve, reject) => {
