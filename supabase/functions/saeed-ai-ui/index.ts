@@ -157,6 +157,23 @@ async function answerInline(iq: NonNullable<TgUpdate["inline_query"]>, updateId:
       ai.config.provider,
       ai.config[ai.config.provider],
     );
+    // The persistent claim can finish after a newer keystroke has arrived.
+    // Close only our own successful claim, without touching the newer
+    // query's cancellation controller or starting an obsolete model call.
+    if (!current()) {
+      if (claimed) {
+        await finishInlineUsage(
+          updateId,
+          uid,
+          ai.config.provider,
+          ai.config[ai.config.provider],
+          "failed",
+          {},
+          "INLINE_SUPERSEDED",
+        );
+      }
+      return;
+    }
     if (!claimed) {
       await replyWith([inlineErrorResult("❌ این درخواست قبلاً پردازش شده؛ دوباره بفرست.")]).catch(() => {});
       return;
